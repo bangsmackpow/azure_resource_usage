@@ -77,4 +77,52 @@ describe('uploadParser', () => {
     const subs = new Set(sample.map((r) => r.subscriptionId))
     expect(subs.size).toBe(2)
   })
+
+  it('strips leading UTF-8 BOM from JSON exports', () => {
+    const payload =
+      '\uFEFF' +
+      JSON.stringify({
+        data: [
+          {
+            id: '/subscriptions/sub-1/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-bom',
+            name: 'vm-bom',
+            type: 'Microsoft.Compute/virtualMachines',
+            location: 'eastus',
+          },
+        ],
+      })
+
+    const res = parseUploadedInventory(payload, 'bom.json')
+    expect(res.format).toBe('json')
+    expect(res.resources[0]?.name).toBe('vm-bom')
+  })
+
+  it('extracts JSON preceded by Azure CLI warning/preview preambles', () => {
+    const payload = [
+      "The command 'graph query' is in preview and under development. Reference and support levels: https://aka.ms/CLI_refstatus",
+      JSON.stringify({
+        data: [
+          {
+            id: '/subscriptions/sub-1/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-preamble',
+            name: 'vm-preamble',
+            type: 'Microsoft.Compute/virtualMachines',
+            location: 'eastus',
+          },
+        ],
+      }),
+    ].join('\n')
+
+    const res = parseUploadedInventory(payload, 'azure-inventory.json')
+    expect(res.format).toBe('json')
+    expect(res.resources).toHaveLength(1)
+    expect(res.resources[0]?.name).toBe('vm-preamble')
+  })
+
+  it('throws a clear actionable error when file contains only an Azure CLI extension prompt', () => {
+    const promptOnly =
+      'The command requires the extension resource-graph. Do you want to install it now? (Y/n):'
+    expect(() =>
+      parseUploadedInventory(promptOnly, 'azure-inventory.json')
+    ).toThrow(/az extension add --name resource-graph/i)
+  })
 })

@@ -74,11 +74,57 @@ function parseJsonValueOrString(val: string | undefined): unknown {
   return trimmed
 }
 
+function parseResilientJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // Strip Azure CLI warning/preview preambles that precede JSON output
+    const candidates: Array<{ open: number; closeChar: '}' | ']' }> = []
+    let pos = 0
+    while (pos < text.length && candidates.length < 10) {
+      const nextObj = text.indexOf('{', pos)
+      const nextArr = text.indexOf('[', pos)
+      if (nextObj === -1 && nextArr === -1) break
+      if (nextObj !== -1 && (nextArr === -1 || nextObj < nextArr)) {
+        candidates.push({ open: nextObj, closeChar: '}' })
+        pos = nextObj + 1
+      } else {
+        candidates.push({ open: nextArr, closeChar: ']' })
+        pos = nextArr + 1
+      }
+    }
+
+    for (const { open, closeChar } of candidates) {
+      const close = text.lastIndexOf(closeChar)
+      if (close > open) {
+        try {
+          return JSON.parse(text.slice(open, close + 1))
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+
+    if (
+      /the command requires the extension/i.test(text) ||
+      /extension\s+['"]?resource-graph/i.test(text)
+    ) {
+      throw new Error(
+        'The uploaded file contains an Azure CLI extension prompt instead of JSON ("The command requires the extension resource-graph..."). Run "az extension add --name resource-graph --yes" first, then re-run your az graph query with --only-show-errors.'
+      )
+    }
+
+    throw new Error(
+      `Invalid JSON file: could not find valid JSON payload. File starts with: "${text.slice(0, 120).replace(/\s+/g, ' ')}"`
+    )
+  }
+}
+
 export function parseUploadedInventory(
   content: string,
   filename: string
 ): ParsedUploadResult {
-  const trimmed = content.trim()
+  const trimmed = content.replace(/^\uFEFF/, '').trim()
   if (!trimmed) {
     throw new Error('Uploaded file is empty.')
   }
@@ -89,14 +135,7 @@ export function parseUploadedInventory(
     trimmed.startsWith('[')
 
   if (isJson) {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch (err) {
-      throw new Error(
-        `Invalid JSON file: ${err instanceof Error ? err.message : 'parse error'}`
-      )
-    }
+    const parsed = parseResilientJson(trimmed)
 
     let items: unknown[] = []
     if (Array.isArray(parsed)) {

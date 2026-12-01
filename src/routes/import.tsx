@@ -33,9 +33,9 @@ export const Route = createFileRoute('/import')({
   component: ImportPage,
 })
 
-const AZ_GRAPH_CMD = `az graph query -q "Resources | project id, name, type, location, resourceGroup, subscriptionId, sku, kind, tags, properties, powerState = tostring(properties.extended.instanceView.powerState.code)" --first 1000 --output json > azure-inventory.json`
+const AZ_GRAPH_CMD = `az extension add --name resource-graph --yes && az graph query -q "Resources | project id, name, type, location, resourceGroup, subscriptionId, sku, kind, tags, properties, powerState = tostring(properties.extended.instanceView.powerState.code)" --first 1000 --only-show-errors --output json > azure-inventory.json`
 
-const AZ_LIST_CMD = `az resource list --output json > azure-resources.json`
+const AZ_LIST_CMD = `az resource list --only-show-errors --output json > azure-resources.json`
 
 function ImportPage() {
   const { tab: initialTab } = Route.useSearch()
