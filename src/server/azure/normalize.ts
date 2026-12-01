@@ -127,7 +127,7 @@ export function extractCompactProperties(
     if (typeof p.licenseType === 'string') compact.licenseType = p.licenseType
   }
 
-  if (t === 'microsoft.compute/disks') {
+  if (t === 'microsoft.compute/disks' || t === 'microsoft.compute/snapshots') {
     const size =
       typeof p.diskSizeGB === 'number'
         ? p.diskSizeGB
@@ -246,6 +246,11 @@ export function normalizeArmResource(
       ? (raw.properties as Record<string, unknown>)
       : {}
 
+  const propsSku =
+    props.sku && typeof props.sku === 'object'
+      ? (props.sku as Record<string, unknown>)
+      : null
+
   const compact = extractCompactProperties(resourceType, props, raw)
   if (skuObj && typeof skuObj.capacity === 'number') {
     compact.capacity = skuObj.capacity
@@ -255,6 +260,7 @@ export function normalizeArmResource(
 
   const skuName =
     (skuObj && typeof skuObj.name === 'string' ? skuObj.name : null) ||
+    (propsSku && typeof propsSku.name === 'string' ? propsSku.name : null) ||
     (typeof raw.skuName === 'string' ? raw.skuName : null) ||
     (typeof raw.sku === 'string' ? raw.sku : null) ||
     compact.vmSize ||
@@ -262,6 +268,7 @@ export function normalizeArmResource(
 
   const skuTier =
     (skuObj && typeof skuObj.tier === 'string' ? skuObj.tier : null) ||
+    (propsSku && typeof propsSku.tier === 'string' ? propsSku.tier : null) ||
     (typeof raw.skuTier === 'string' ? raw.skuTier : null) ||
     null
 

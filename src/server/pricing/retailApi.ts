@@ -9,7 +9,7 @@ export type RetailPriceFetcher = (
   odataFilter: string
 ) => Promise<RetailPriceItem[]>
 
-function trimRetailItem(raw: Record<string, unknown>): RetailPriceItem {
+export function trimRetailItem(raw: Record<string, unknown>): RetailPriceItem {
   const savingsRaw = Array.isArray(raw.savingsPlan) ? raw.savingsPlan : undefined
   const savingsPlan = savingsRaw
     ?.map((sp) => {
@@ -33,7 +33,7 @@ function trimRetailItem(raw: Record<string, unknown>): RetailPriceItem {
     meterName: String(raw.meterName ?? ''),
     serviceName: String(raw.serviceName ?? ''),
     unitOfMeasure: String(raw.unitOfMeasure ?? ''),
-    priceType: String(raw.priceType ?? ''),
+    priceType: String(raw.type ?? raw.priceType ?? ''),
     reservationTerm:
       typeof raw.reservationTerm === 'string' ? raw.reservationTerm : undefined,
     tierMinimumUnits:

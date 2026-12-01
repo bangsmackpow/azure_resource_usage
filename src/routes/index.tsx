@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { z } from 'zod'
@@ -9,6 +9,7 @@ import {
   Cloud,
   Database,
   Loader2,
+  RefreshCw,
   Sparkles,
   TrendingDown,
   UploadCloud,
@@ -24,6 +25,7 @@ import {
   getSnapshotDetailFn,
   listSnapshotsFn,
   priceSnapshotBatchFn,
+  resetSnapshotPricingFn,
 } from '@/server/fns/snapshots'
 import { ExportToolbar } from '@/components/ExportToolbar'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -131,6 +133,36 @@ function DashboardPage() {
       await navigate({ to: '/', search: { snapshotId: newId } })
     },
   })
+
+  const [repricing, setRepricing] = useState(false)
+  const [repriceProgress, setRepriceProgress] = useState('')
+
+  const handleRepriceSnapshot = async () => {
+    if (!activeSnapshotId || repricing) return
+    setRepricing(true)
+    setRepriceProgress('Resetting...')
+    try {
+      await resetSnapshotPricingFn({
+        data: { snapshotId: activeSnapshotId, preserveOverrides: true },
+      })
+      let remaining = 1
+      while (remaining > 0) {
+        const res = await priceSnapshotBatchFn({
+          data: { snapshotId: activeSnapshotId, limit: 12, forceRefresh: true },
+        })
+        remaining = res.remaining
+        setRepriceProgress(`${res.total - remaining}/${res.total}`)
+        if (res.processed === 0) break
+      }
+      await queryClient.invalidateQueries({ queryKey: ['snapshots'] })
+      await queryClient.invalidateQueries({
+        queryKey: ['snapshot-detail', activeSnapshotId],
+      })
+    } finally {
+      setRepricing(false)
+      setRepriceProgress('')
+    }
+  }
 
   const reportData = useMemo(() => {
     if (!detailQuery.data) return null
@@ -287,6 +319,16 @@ function DashboardPage() {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={handleRepriceSnapshot}
+            disabled={repricing || !activeSnapshotId}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${repricing ? 'animate-spin text-sky-600' : ''}`} />
+            {repricing ? `Re-pricing ${repriceProgress}` : 'Re-price'}
+          </button>
 
           <Link
             to="/import"

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { RetailPriceItem, SnapshotResource } from '@/lib/types'
 import { priceResource, resolveDiskTier } from '@/server/pricing/mapper'
-import type { RetailPriceFetcher } from '@/server/pricing/retailApi'
+import { trimRetailItem, type RetailPriceFetcher } from '@/server/pricing/retailApi'
 
 function makeBaseResource(
   overrides: Partial<SnapshotResource>
@@ -183,6 +183,73 @@ const mockFetcher: RetailPriceFetcher = async (cacheKey) => {
     ]
   }
 
+  if (cacheKey.startsWith('disk:Standard HDD Managed Disks:eastus')) {
+    return [
+      {
+        currencyCode: 'USD',
+        retailPrice: 0.05,
+        unitPrice: 0.05,
+        armRegionName: 'eastus',
+        skuName: 'Snapshots ZRS',
+        armSkuName: '',
+        productName: 'Standard HDD Managed Disks',
+        meterName: 'ZRS Snapshots',
+        serviceName: 'Storage',
+        unitOfMeasure: '1 GB/Month',
+        priceType: 'Consumption',
+      },
+    ]
+  }
+
+  if (cacheKey === 'nat:global') {
+    return [
+      {
+        currencyCode: 'USD',
+        retailPrice: 0.045,
+        unitPrice: 0.045,
+        armRegionName: 'Global',
+        skuName: 'Standard',
+        armSkuName: '',
+        productName: 'NAT Gateway',
+        meterName: 'Standard Gateway',
+        serviceName: 'NAT Gateway',
+        unitOfMeasure: '1 Hour',
+        priceType: 'Consumption',
+      },
+    ]
+  }
+
+  if (cacheKey.startsWith('law:eastus')) {
+    return [
+      {
+        currencyCode: 'USD',
+        retailPrice: 0,
+        unitPrice: 0,
+        armRegionName: 'eastus',
+        skuName: 'Analytics Logs',
+        armSkuName: '',
+        productName: 'Log Analytics',
+        meterName: 'Analytics Logs Data Ingestion',
+        serviceName: 'Log Analytics',
+        unitOfMeasure: '1 GB',
+        priceType: 'Consumption',
+      },
+      {
+        currencyCode: 'USD',
+        retailPrice: 2.76,
+        unitPrice: 2.76,
+        armRegionName: 'eastus',
+        skuName: 'Analytics Logs',
+        armSkuName: '',
+        productName: 'Log Analytics',
+        meterName: 'Analytics Logs Data Ingestion',
+        serviceName: 'Log Analytics',
+        unitOfMeasure: '1 GB',
+        priceType: 'Consumption',
+      },
+    ]
+  }
+
   return []
 }
 
@@ -230,6 +297,23 @@ describe('pricing mapper', () => {
     })
     const winRes = await priceResource(winVm, 730, mockFetcher)
     expect(winRes.monthlyPayg).toBeCloseTo(274.48, 2)
+    // 1-Yr base reservation (82.67) + Windows OS license delta ((0.376 - 0.192)*730 = 134.32)
+    expect(winRes.ri1yEligible).toBe(true)
+    expect(winRes.monthlyRi1y).toBeCloseTo(216.99, 2)
+    expect(winRes.monthlyRi3y).toBeCloseTo(185.71, 2)
+
+    const winAhubVm = makeBaseResource({
+      properties: {
+        vmSize: 'Standard_D4s_v5',
+        osType: 'Windows',
+        licenseType: 'Windows_Client',
+      },
+      powerState: 'PowerState/running',
+    })
+    const ahubRes = await priceResource(winAhubVm, 730, mockFetcher)
+    expect(ahubRes.monthlyPayg).toBeCloseTo(140.16, 2)
+    expect(ahubRes.monthlyRi1y).toBeCloseTo(82.67, 2)
+    expect(ahubRes.pricingBasis).toContain('AHUB Windows_Client')
 
     const stoppedVm = makeBaseResource({
       properties: { vmSize: 'Standard_D4s_v5', osType: 'Linux' },
@@ -322,5 +406,48 @@ describe('pricing mapper', () => {
     })
     const unkRes = await priceResource(unknown, 730, mockFetcher)
     expect(unkRes.pricingStatus).toBe('unmapped')
+  })
+
+  it('prices disk snapshots, NAT gateways, and Log Analytics (skipping $0 free-tier meters)', async () => {
+    const snap = makeBaseResource({
+      resourceType: 'microsoft.compute/snapshots',
+      serviceCategory: 'Storage & Disks',
+      skuName: 'Standard_ZRS',
+    })
+    const snapRes = await priceResource(snap, 730, mockFetcher)
+    expect(snapRes.pricingStatus).toBe('assumption_estimated')
+    expect(snapRes.monthlyPayg).toBeCloseTo(2.5, 2)
+
+    const nat = makeBaseResource({
+      resourceType: 'microsoft.network/natgateways',
+      serviceCategory: 'Networking',
+      skuName: 'StandardV2',
+    })
+    const natRes = await priceResource(nat, 730, mockFetcher)
+    expect(natRes.monthlyPayg).toBeCloseTo(32.85, 2)
+
+    const law = makeBaseResource({
+      resourceType: 'microsoft.operationalinsights/workspaces',
+      serviceCategory: 'Analytics & Monitoring',
+    })
+    const lawRes = await priceResource(law, 730, mockFetcher)
+    expect(lawRes.monthlyPayg).toBeCloseTo(138, 2)
+  })
+
+  it('maps Azure Retail Prices JSON type property to priceType', () => {
+    const trimmed = trimRetailItem({
+      currencyCode: 'USD',
+      retailPrice: 0.777,
+      unitPrice: 0.777,
+      armRegionName: 'centralus',
+      skuName: 'Standard_D16as_v5',
+      armSkuName: 'Standard_D16as_v5',
+      productName: 'Virtual Machines Dasv5 Series',
+      meterName: 'D16as v5',
+      serviceName: 'Virtual Machines',
+      unitOfMeasure: '1 Hour',
+      type: 'Consumption',
+    })
+    expect(trimmed.priceType).toBe('Consumption')
   })
 })

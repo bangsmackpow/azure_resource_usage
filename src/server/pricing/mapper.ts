@@ -31,13 +31,24 @@ const FREE_RESOURCE_TYPES = new Set([
   'microsoft.network/routetables',
   'microsoft.network/applicationsecuritygroups',
   'microsoft.network/privatednszones/virtualnetworklinks',
+  'microsoft.network/networkwatchers',
+  'microsoft.network/localnetworkgateways',
   'microsoft.compute/availabilitysets',
   'microsoft.compute/sshpublickeys',
+  'microsoft.compute/virtualmachines/extensions',
+  'microsoft.compute/restorepointcollections',
   'microsoft.sql/servers',
   'microsoft.managedidentity/userassignedidentities',
   'microsoft.insights/actiongroups',
   'microsoft.insights/autoscalesettings',
   'microsoft.insights/metricalerts',
+  'microsoft.insights/datacollectionrules',
+  'microsoft.insights/datacollectionendpoints',
+  'microsoft.insights/activitylogalerts',
+  'microsoft.alertsmanagement/actionrules',
+  'microsoft.migrate/migrateprojects',
+  'microsoft.monitor/accounts',
+  'microsoft.portal/dashboards',
   'microsoft.resources/deployments',
 ])
 
@@ -257,6 +268,10 @@ export async function priceResource(
     return priceManagedDisk(resource, loc, fetchPrices)
   }
 
+  if (type === 'microsoft.compute/snapshots') {
+    return priceDiskSnapshot(resource, loc, fetchPrices)
+  }
+
   if (type === 'microsoft.storage/storageaccounts') {
     return priceStorageAccount(resource, loc, fetchPrices)
   }
@@ -350,18 +365,37 @@ async function priceVirtualMachine(
   }
 
   const isWindows = (resource.properties.osType || '').toLowerCase() === 'windows'
+  const licenseType = (resource.properties.licenseType || '').trim()
+  const hasAhub =
+    isWindows &&
+    (licenseType.toLowerCase() === 'windows_server' ||
+      licenseType.toLowerCase() === 'windows_client')
+
   const filter = `serviceName eq 'Virtual Machines' and armSkuName eq '${vmSize}' and armRegionName eq '${loc}'`
   const items = await fetchPrices(`vm:${vmSize}:${loc}`, filter)
 
-  const candidates = items.filter((i) => {
-    if (isNonStandardMeter(i)) return false
-    const prodIsWin = i.productName.toLowerCase().includes('windows')
-    return isWindows ? prodIsWin : !prodIsWin
-  })
-
-  const payg = candidates.find(
-    (i) => i.priceType === 'Consumption' && i.unitOfMeasure === '1 Hour'
+  const validItems = items.filter((i) => !isNonStandardMeter(i))
+  const baseItems = validItems.filter(
+    (i) => !i.productName.toLowerCase().includes('windows')
   )
+  const winItems = validItems.filter((i) =>
+    i.productName.toLowerCase().includes('windows')
+  )
+
+  const basePayg = baseItems.find(
+    (i) =>
+      i.priceType === 'Consumption' &&
+      i.unitOfMeasure === '1 Hour' &&
+      i.retailPrice > 0
+  )
+  const winPayg = winItems.find(
+    (i) =>
+      i.priceType === 'Consumption' &&
+      i.unitOfMeasure === '1 Hour' &&
+      i.retailPrice > 0
+  )
+
+  const payg = isWindows && !hasAhub ? (winPayg ?? basePayg) : (basePayg ?? winPayg)
 
   if (!payg) {
     return makeUnmappedResult(
@@ -374,10 +408,16 @@ async function priceVirtualMachine(
     .toLowerCase()
     .includes('deallocated')
 
+  const osLabel = isWindows
+    ? hasAhub
+      ? `Windows, AHUB ${licenseType}`
+      : 'Windows'
+    : 'Linux'
+
   if (isDeallocated) {
     return {
       pricingStatus: 'exact',
-      pricingBasis: `Deallocated VM (${vmSize}, ${isWindows ? 'Windows' : 'Linux'}) — $0 compute while stopped`,
+      pricingBasis: `Deallocated VM (${vmSize}, ${osLabel}) — $0 compute while stopped`,
       meterName: payg.meterName,
       productName: payg.productName,
       unitOfMeasure: payg.unitOfMeasure,
@@ -390,32 +430,52 @@ async function priceVirtualMachine(
       ri3yEligible: false,
       ri1yType: null,
       ri3yType: null,
-      matchedItems: candidates.slice(0, 8),
+      matchedItems: validItems.slice(0, 8),
     }
   }
 
   const monthlyPayg = roundMoney(payg.retailPrice * hoursPerMonth)
-  const commit = computeCommitmentPrices({
-    paygItem: payg,
-    allItems: candidates,
-    monthlyPayg,
+
+  // Azure VM Reservations & Savings Plans apply to the base compute portion;
+  // for non-AHUB Windows VMs we add the Windows OS license delta on top.
+  const computeBaseItem = basePayg ?? payg
+  const computeBaseMonthly = computeBaseItem.retailPrice * hoursPerMonth
+  const osLicenseMonthly =
+    isWindows && !hasAhub && winPayg && basePayg
+      ? Math.max(0, winPayg.retailPrice - basePayg.retailPrice) * hoursPerMonth
+      : 0
+
+  const baseCommit = computeCommitmentPrices({
+    paygItem: computeBaseItem,
+    allItems: baseItems.length > 0 ? baseItems : validItems,
+    monthlyPayg: computeBaseMonthly,
     instanceCount: 1,
     hoursPerMonth,
-    matchReservationPredicate: (r) =>
-      r.productName.toLowerCase().includes('windows') === isWindows,
   })
+
+  const monthlyRi1y = baseCommit.ri1yEligible
+    ? roundMoney(baseCommit.monthlyRi1y + osLicenseMonthly)
+    : monthlyPayg
+  const monthlyRi3y = baseCommit.ri3yEligible
+    ? roundMoney(baseCommit.monthlyRi3y + osLicenseMonthly)
+    : monthlyPayg
 
   return {
     pricingStatus: 'exact',
-    pricingBasis: `${vmSize} (${isWindows ? 'Windows' : 'Linux'}) × ${hoursPerMonth} hrs/mo`,
+    pricingBasis: `${vmSize} (${osLabel}) × ${hoursPerMonth} hrs/mo`,
     meterName: payg.meterName,
     productName: payg.productName,
     unitOfMeasure: payg.unitOfMeasure,
     quantity: hoursPerMonth,
     unitPricePayg: payg.retailPrice,
     monthlyPayg,
-    ...commit,
-    matchedItems: candidates.slice(0, 8),
+    monthlyRi1y,
+    monthlyRi3y,
+    ri1yEligible: baseCommit.ri1yEligible,
+    ri3yEligible: baseCommit.ri3yEligible,
+    ri1yType: baseCommit.ri1yType,
+    ri3yType: baseCommit.ri3yType,
+    matchedItems: validItems.slice(0, 8),
   }
 }
 
@@ -481,6 +541,58 @@ async function priceManagedDisk(
     monthlyPayg,
     ...commit,
     matchedItems: candidates.slice(0, 8),
+  }
+}
+
+async function priceDiskSnapshot(
+  resource: SnapshotResource,
+  loc: string,
+  fetchPrices: RetailPriceFetcher
+): Promise<PricingResult> {
+  const isZrs = (resource.skuName || '').toLowerCase().includes('zrs')
+  const redundancy = isZrs ? 'ZRS' : 'LRS'
+  const filter = `serviceName eq 'Storage' and productName eq 'Standard HDD Managed Disks' and armRegionName eq '${loc}'`
+  const items = await fetchPrices(`disk:Standard HDD Managed Disks:${loc}`, filter)
+
+  const payg = items.find(
+    (i) =>
+      i.priceType === 'Consumption' &&
+      i.unitOfMeasure === '1 GB/Month' &&
+      i.retailPrice > 0 &&
+      i.meterName.toLowerCase().includes(`${redundancy.toLowerCase()} snapshots`)
+  )
+
+  if (!payg) {
+    return makeUnmappedResult(
+      `No Managed Disk Snapshot (${redundancy}) meter found in ${loc}`,
+      items
+    )
+  }
+
+  const hasSize =
+    typeof resource.properties.diskSizeGB === 'number' &&
+    resource.properties.diskSizeGB > 0
+  const gb = hasSize ? resource.properties.diskSizeGB! : 50
+  const monthlyPayg = roundMoney(payg.retailPrice * gb)
+
+  return {
+    pricingStatus: 'assumption_estimated',
+    pricingBasis: hasSize
+      ? `Managed Disk Snapshot (${redundancy}) estimated at ${gb} GB provisioned (snapshots bill on actual incremental GB used — edit in Inventory)`
+      : `Managed Disk Snapshot (${redundancy}) assumed 50 GB used (edit in Inventory)`,
+    meterName: payg.meterName,
+    productName: payg.productName,
+    unitOfMeasure: payg.unitOfMeasure,
+    quantity: gb,
+    unitPricePayg: payg.retailPrice,
+    monthlyPayg,
+    monthlyRi1y: monthlyPayg,
+    monthlyRi3y: monthlyPayg,
+    ri1yEligible: false,
+    ri3yEligible: false,
+    ri1yType: null,
+    ri3yType: null,
+    matchedItems: items.filter((i) => i.meterName.toLowerCase().includes('snapshot')).slice(0, 6),
   }
 }
 
@@ -1020,19 +1132,32 @@ async function pricePublicIp(
   fetchPrices: RetailPriceFetcher
 ): Promise<PricingResult> {
   const isStandard = (resource.skuName || 'Basic').toLowerCase() === 'standard'
+  const isDynamic =
+    !isStandard &&
+    (resource.properties.publicIPAllocationMethod || '').toLowerCase() ===
+      'dynamic'
   const filter = `serviceName eq 'Virtual Network' and armRegionName eq '${loc}'`
   const items = await fetchPrices(`pip:${loc}`, filter)
 
-  const payg = items.find(
-    (i) =>
-      i.priceType === 'Consumption' &&
-      i.unitOfMeasure === '1 Hour' &&
-      i.meterName.toLowerCase().includes(isStandard ? 'standard ipv4 static public ip' : 'basic ipv4 static public ip')
-  ) ??
+  const targetMeter = isStandard
+    ? 'standard ipv4 static public ip'
+    : isDynamic
+      ? 'basic ipv4 dynamic public ip'
+      : 'basic ipv4 static public ip'
+
+  const payg =
     items.find(
       (i) =>
         i.priceType === 'Consumption' &&
         i.unitOfMeasure === '1 Hour' &&
+        i.retailPrice > 0 &&
+        i.meterName.toLowerCase().includes(targetMeter)
+    ) ??
+    items.find(
+      (i) =>
+        i.priceType === 'Consumption' &&
+        i.unitOfMeasure === '1 Hour' &&
+        i.retailPrice > 0 &&
         i.meterName.toLowerCase().includes('public ip') &&
         i.skuName.toLowerCase() === (isStandard ? 'standard' : 'basic')
     )
@@ -1044,7 +1169,7 @@ async function pricePublicIp(
   const monthlyPayg = roundMoney(payg.retailPrice * hoursPerMonth)
   return {
     pricingStatus: 'exact',
-    pricingBasis: `${isStandard ? 'Standard' : 'Basic'} Public IP × ${hoursPerMonth} hrs/mo`,
+    pricingBasis: `${isStandard ? 'Standard' : isDynamic ? 'Basic Dynamic' : 'Basic Static'} Public IP × ${hoursPerMonth} hrs/mo`,
     meterName: payg.meterName,
     productName: payg.productName,
     unitOfMeasure: payg.unitOfMeasure,
@@ -1294,27 +1419,30 @@ async function priceBastion(
 
 async function priceNatGateway(
   resource: SnapshotResource,
-  loc: string,
+  _loc: string,
   hoursPerMonth: number,
   fetchPrices: RetailPriceFetcher
 ): Promise<PricingResult> {
-  const filter = `serviceName eq 'Virtual Network NAT' and armRegionName eq '${loc}'`
-  const items = await fetchPrices(`nat:${loc}`, filter)
+  // Azure publishes NAT Gateway under serviceName eq 'NAT Gateway' with Global region
+  const filter = `serviceName eq 'NAT Gateway' and armRegionName eq 'Global'`
+  const items = await fetchPrices('nat:global', filter)
 
   const gatewayItem = items.find(
     (i) =>
       i.priceType === 'Consumption' &&
       i.unitOfMeasure === '1 Hour' &&
+      i.retailPrice > 0 &&
       i.meterName.toLowerCase().includes('gateway')
   )
   if (!gatewayItem) {
-    return makeUnmappedResult(`No NAT Gateway meter found in ${loc}`, items)
+    return makeUnmappedResult('No NAT Gateway meter found', items)
   }
 
   const dataItem = items.find(
     (i) =>
       i.priceType === 'Consumption' &&
       i.unitOfMeasure === '1 GB' &&
+      i.retailPrice > 0 &&
       i.meterName.toLowerCase().includes('data processed')
   )
 
@@ -1331,7 +1459,7 @@ async function priceNatGateway(
     pricingStatus: hasMonitor ? 'monitor_estimated' : 'assumption_estimated',
     pricingBasis: hasMonitor
       ? `NAT Gateway × ${hoursPerMonth}h + Monitor ${gbProcessed} GB processed`
-      : `NAT Gateway fixed × ${hoursPerMonth}h (data processed not captured)`,
+      : `NAT Gateway fixed × ${hoursPerMonth}h (excludes variable data processed per GB)`,
     meterName: gatewayItem.meterName,
     productName: gatewayItem.productName,
     unitOfMeasure: gatewayItem.unitOfMeasure,
@@ -1433,17 +1561,27 @@ async function priceLogAnalytics(
   const filter = `serviceName eq 'Log Analytics' and armRegionName eq '${loc}'`
   const items = await fetchPrices(`law:${loc}`, filter)
 
-  const payg = items.find(
-    (i) =>
-      i.priceType === 'Consumption' &&
-      i.unitOfMeasure === '1 GB' &&
-      i.meterName.toLowerCase().includes('pay-as-you-go data ingestion')
-  ) ??
+  const payg =
     items.find(
       (i) =>
         i.priceType === 'Consumption' &&
         i.unitOfMeasure === '1 GB' &&
+        i.retailPrice > 0 &&
+        i.meterName.toLowerCase().includes('pay-as-you-go data ingestion')
+    ) ??
+    items.find(
+      (i) =>
+        i.priceType === 'Consumption' &&
+        i.unitOfMeasure === '1 GB' &&
+        i.retailPrice > 0 &&
         i.meterName.toLowerCase().includes('data ingestion')
+    ) ??
+    items.find(
+      (i) =>
+        i.priceType === 'Consumption' &&
+        i.unitOfMeasure === '1 GB' &&
+        i.retailPrice > 0 &&
+        i.meterName.toLowerCase().includes('data analyzed')
     )
 
   if (!payg) {
@@ -1522,6 +1660,18 @@ async function priceGenericFallback(
   hoursPerMonth: number,
   fetchPrices: RetailPriceFetcher
 ): Promise<PricingResult> {
+  const type = resource.resourceType.toLowerCase()
+  if (type === 'microsoft.sqlvirtualmachine/sqlvirtualmachines') {
+    return makeUnmappedResult(
+      'SQL Server on Azure VM licensing — verify Enterprise/Standard PAYG vs Software Assurance/AHUB and enter monthly override if PAYG'
+    )
+  }
+  if (type === 'microsoft.recoveryservices/vaults') {
+    return makeUnmappedResult(
+      'Azure Backup / Recovery Services Vault — billed per protected instance + backup storage GB; enter monthly override after checking vault usage'
+    )
+  }
+
   const sku = resource.skuName
   if (!sku) {
     return makeUnmappedResult(
