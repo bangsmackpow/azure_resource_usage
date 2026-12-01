@@ -1,0 +1,7 @@
+APP_PASSWORD=changeme-dev
+SESSION_SECRET=dev-session-secret-change-in-production-32chars-min
+# Optional preconfigured Azure Service Principal (can also be configured in Settings UI)
+# AZURE_TENANT_ID=
+# AZURE_CLIENT_ID=
+# AZURE_CLIENT_SECRET=
+# AZURE_SUBSCRIPTION_IDS=

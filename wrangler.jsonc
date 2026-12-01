@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "azure-usage-estimate",
+  "compatibility_date": "2025-09-02",
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "@tanstack/react-start/server-entry",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "azure-usage-estimate-db",
+      "database_id": "a7b42afc-b20c-45c5-80c3-2bca3545b6d5",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_NAME": "Azure Cost Estimator",
+    "DEFAULT_CURRENCY": "USD"
+  }
+}
