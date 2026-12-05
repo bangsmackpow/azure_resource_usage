@@ -22,5 +22,18 @@
     "DEFAULT_CURRENCY": "USD",
     "BETTER_AUTH_URL": "https://pocketcloud.builtbyvets.app",
     "EMAIL_FROM": "PocketCloud <noreply@pocketcloud.builtbyvets.app>"
+  },
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": false,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
   }
 }
