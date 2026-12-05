@@ -15,22 +15,25 @@ import {
   getSampleAzureEstate,
   parseUploadedInventory,
 } from '@/server/azure/uploadParser'
-import { ensureDbInitialized, getDb } from '@/server/db/client'
+import { getDb } from '@/server/db/client'
 import {
   applyResourceOverride,
   countPendingSnapshotResources,
   createSnapshot,
   deleteSnapshot,
-  getSettings,
-  getSnapshot,
+  getAccessibleSnapshot,
   getSnapshotResourcesByIds,
+  getTeamBranding,
+  getUserSettings,
   insertSnapshotResources,
+  listAccessibleSnapshots,
   listPendingSnapshotResources,
   listSnapshotResources,
-  listSnapshots,
+  listUserTeams,
   recomputeSnapshotTotals,
   renameSnapshot,
   resetSnapshotResourcesPending,
+  setSnapshotSharing,
   updateResourceMonitorMetric,
   updateResourcePricingBatch,
   type ResourcePricingUpdate,
@@ -40,14 +43,14 @@ import { createD1RetailFetcher } from '@/server/pricing/retailApi'
 
 export const listSnapshotsFn = createServerFn({ method: 'GET' }).handler(
   async () => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
-    const [snapshots, settings] = await Promise.all([
-      listSnapshots(db),
-      getSettings(db),
+    const [snapshots, settings, teams] = await Promise.all([
+      listAccessibleSnapshots(db, user.id),
+      getUserSettings(db, user.id),
+      listUserTeams(db, user.id),
     ])
-    return { snapshots, settings }
+    return { snapshots, settings, teams }
   }
 )
 
@@ -58,21 +61,40 @@ export const getSnapshotDetailFn = createServerFn({ method: 'GET' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
 
-    const [snapshot, resources, settings] = await Promise.all([
-      getSnapshot(db, data.snapshotId),
-      listSnapshotResources(db, data.snapshotId),
-      getSettings(db),
-    ])
-
+    const snapshot = await getAccessibleSnapshot(db, data.snapshotId, user.id)
     if (!snapshot) {
-      throw new Error('Snapshot not found')
+      throw new Error('Snapshot not found or access denied')
     }
 
-    return { snapshot, resources, settings }
+    const [resources, settings, teamBranding] = await Promise.all([
+      listSnapshotResources(db, data.snapshotId),
+      getUserSettings(db, user.id),
+      snapshot.teamId ? getTeamBranding(db, snapshot.teamId) : Promise.resolve(null),
+    ])
+
+    return { snapshot, resources, settings, teamBranding }
+  })
+
+export const shareSnapshotFn = createServerFn({ method: 'POST' })
+  .validator(
+    z.object({
+      snapshotId: z.string().min(1),
+      teamId: z.string().min(1).nullable(),
+    })
+  )
+  .handler(async ({ data }) => {
+    const { user } = await requireAuth()
+    const db = getDb()
+    const snapshot = await setSnapshotSharing(
+      db,
+      data.snapshotId,
+      user.id,
+      data.teamId
+    )
+    return { snapshot }
   })
 
 export const renameSnapshotFn = createServerFn({ method: 'POST' })
@@ -84,10 +106,15 @@ export const renameSnapshotFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await renameSnapshot(db, data.snapshotId, data.name.trim(), data.notes)
-    const snapshot = await getSnapshot(db, data.snapshotId)
+    const snapshot = await renameSnapshot(
+      db,
+      data.snapshotId,
+      user.id,
+      data.name.trim(),
+      data.notes
+    )
     return { snapshot }
   })
 
@@ -98,9 +125,9 @@ export const deleteSnapshotFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await deleteSnapshot(db, data.snapshotId)
+    await deleteSnapshot(db, data.snapshotId, user.id)
     return { ok: true }
   })
 
@@ -108,15 +135,15 @@ export const createSnapshotFromSampleFn = createServerFn({ method: 'POST' })
   .validator(
     z.object({
       name: z.string().min(1).max(160).optional(),
+      teamId: z.string().min(1).nullable().optional(),
       currencyCode: z.enum(SUPPORTED_CURRENCIES).optional(),
       hoursPerMonth: z.number().min(1).max(744).optional(),
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
-    const settings = await getSettings(db)
+    const settings = await getUserSettings(db, user.id)
 
     const resources = getSampleAzureEstate()
     const subCount = new Set(resources.map((r) => r.subscriptionId)).size
@@ -124,6 +151,9 @@ export const createSnapshotFromSampleFn = createServerFn({ method: 'POST' })
 
     const snapshot = await createSnapshot(db, {
       id: snapshotId,
+      ownerUserId: user.id,
+      teamId: data.teamId ?? null,
+      cloudProvider: 'azure',
       name:
         data.name?.trim() ||
         `Sample Enterprise Estate (${new Date().toISOString().slice(0, 10)})`,
@@ -144,6 +174,7 @@ export const createSnapshotFromUploadFn = createServerFn({ method: 'POST' })
   .validator(
     z.object({
       name: z.string().min(1).max(160),
+      teamId: z.string().min(1).nullable().optional(),
       filename: z.string().min(1),
       content: z.string().min(1),
       currencyCode: z.enum(SUPPORTED_CURRENCIES).optional(),
@@ -151,10 +182,9 @@ export const createSnapshotFromUploadFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
-    const settings = await getSettings(db)
+    const settings = await getUserSettings(db, user.id)
 
     const parsed = parseUploadedInventory(data.content, data.filename)
     const subCount = new Set(parsed.resources.map((r) => r.subscriptionId)).size
@@ -162,6 +192,9 @@ export const createSnapshotFromUploadFn = createServerFn({ method: 'POST' })
 
     const snapshot = await createSnapshot(db, {
       id: snapshotId,
+      ownerUserId: user.id,
+      teamId: data.teamId ?? null,
+      cloudProvider: 'azure',
       name: data.name.trim(),
       source: parsed.format === 'json' ? 'upload_json' : 'upload_csv',
       currencyCode: data.currencyCode ?? settings.currencyCode,
@@ -179,23 +212,23 @@ export const createSnapshotFromAzureLiveFn = createServerFn({ method: 'POST' })
   .validator(
     z.object({
       name: z.string().min(1).max(160),
+      teamId: z.string().min(1).nullable().optional(),
       subscriptionIds: z.array(z.string()).optional(),
       currencyCode: z.enum(SUPPORTED_CURRENCIES).optional(),
       hoursPerMonth: z.number().min(1).max(744).optional(),
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
     const [settings, creds] = await Promise.all([
-      getSettings(db),
-      resolveAzureCredentials(db),
+      getUserSettings(db, user.id),
+      resolveAzureCredentials(db, user.id),
     ])
 
     if (!creds) {
       throw new Error(
-        'Azure Service Principal credentials are not configured. Go to Settings to configure Tenant ID, Client ID, and Client Secret.'
+        'Your private Azure Service Principal credentials are not configured. Go to Settings to add your Tenant ID, Client ID, and Client Secret.'
       )
     }
 
@@ -210,6 +243,9 @@ export const createSnapshotFromAzureLiveFn = createServerFn({ method: 'POST' })
 
     const snapshot = await createSnapshot(db, {
       id: snapshotId,
+      ownerUserId: user.id,
+      teamId: data.teamId ?? null,
+      cloudProvider: 'azure',
       name: data.name.trim(),
       source: 'azure_live',
       currencyCode: data.currencyCode ?? settings.currencyCode,
@@ -237,9 +273,14 @@ export const enrichMonitorBatchFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    const creds = await resolveAzureCredentials(db)
+    const snapshot = await getAccessibleSnapshot(db, data.snapshotId, user.id)
+    if (!snapshot) {
+      throw new Error('Snapshot not found or access denied')
+    }
+
+    const creds = await resolveAzureCredentials(db, user.id)
     if (!creds || data.resourceIds.length === 0) {
       return { enriched: 0 }
     }
@@ -274,11 +315,11 @@ export const priceSnapshotBatchFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    const snapshot = await getSnapshot(db, data.snapshotId)
+    const snapshot = await getAccessibleSnapshot(db, data.snapshotId, user.id)
     if (!snapshot) {
-      throw new Error('Snapshot not found')
+      throw new Error('Snapshot not found or access denied')
     }
 
     const batchLimit = data.limit ?? 12
@@ -289,7 +330,11 @@ export const priceSnapshotBatchFn = createServerFn({ method: 'POST' })
     )
 
     if (pending.length === 0) {
-      const updated = await recomputeSnapshotTotals(db, data.snapshotId)
+      const updated = await recomputeSnapshotTotals(
+        db,
+        data.snapshotId,
+        user.id
+      )
       return {
         processed: 0,
         remaining: 0,
@@ -334,7 +379,7 @@ export const priceSnapshotBatchFn = createServerFn({ method: 'POST' })
     await updateResourcePricingBatch(db, updates)
     const [remaining, updatedSnapshot] = await Promise.all([
       countPendingSnapshotResources(db, data.snapshotId),
-      recomputeSnapshotTotals(db, data.snapshotId),
+      recomputeSnapshotTotals(db, data.snapshotId, user.id),
     ])
 
     return {
@@ -355,9 +400,9 @@ export const resetSnapshotPricingFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await resetSnapshotResourcesPending(db, data.snapshotId, {
+    await resetSnapshotResourcesPending(db, data.snapshotId, user.id, {
       preserveOverrides: data.preserveOverrides ?? true,
       currencyCode: data.currencyCode,
       hoursPerMonth: data.hoursPerMonth,
@@ -377,21 +422,32 @@ export const overrideResourceFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    const updated = await applyResourceOverride(db, data.resourceId, {
-      overrideMonthlyPayg: data.overrideMonthlyPayg,
-      overrideQuantity: data.overrideQuantity,
-      overrideNotes: data.overrideNotes,
-      clearOverride: data.clearOverride,
-    })
+    const actorName = user.name || user.email
+    const updated = await applyResourceOverride(
+      db,
+      data.resourceId,
+      user.id,
+      actorName,
+      {
+        overrideMonthlyPayg: data.overrideMonthlyPayg,
+        overrideQuantity: data.overrideQuantity,
+        overrideNotes: data.overrideNotes,
+        clearOverride: data.clearOverride,
+      }
+    )
     if (!updated) {
       throw new Error('Resource not found')
     }
 
     // If override was cleared, immediately re-price that single resource
     if (data.clearOverride) {
-      const snapshot = await getSnapshot(db, updated.snapshotId)
+      const snapshot = await getAccessibleSnapshot(
+        db,
+        updated.snapshotId,
+        user.id
+      )
       if (snapshot) {
         const fetcher = createD1RetailFetcher(db, snapshot.currencyCode, false)
         const result = await priceResource(
@@ -419,10 +475,14 @@ export const overrideResourceFn = createServerFn({ method: 'POST' })
             rawRetailItems: result.matchedItems,
           },
         ])
-        await recomputeSnapshotTotals(db, updated.snapshotId)
+        await recomputeSnapshotTotals(db, updated.snapshotId, user.id)
       }
     }
 
-    const snapshot = await getSnapshot(db, updated.snapshotId)
+    const snapshot = await getAccessibleSnapshot(
+      db,
+      updated.snapshotId,
+      user.id
+    )
     return { resource: updated, snapshot }
   })

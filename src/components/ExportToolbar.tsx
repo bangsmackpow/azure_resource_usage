@@ -1,17 +1,31 @@
 import { useState } from 'react'
-import { FileSpreadsheet, FileText, FileDown, Loader2 } from 'lucide-react'
-import type { ReportData } from '@/lib/types'
+import { FileSpreadsheet, FileText, FileDown, Loader2, Palette } from 'lucide-react'
+import type { BrandingPreset, ReportData } from '@/lib/types'
 
 interface ExportToolbarProps {
   reportData: ReportData | null
   disabled?: boolean
+  brandingPreset?: BrandingPreset
+  onBrandingPresetChange?: (preset: BrandingPreset) => void
+  hasPersonalBranding?: boolean
+  teamBrandingLabel?: string | null
 }
 
-export function ExportToolbar({ reportData, disabled }: ExportToolbarProps) {
+export function ExportToolbar({
+  reportData,
+  disabled,
+  brandingPreset = 'generic',
+  onBrandingPresetChange,
+  hasPersonalBranding = false,
+  teamBrandingLabel = null,
+}: ExportToolbarProps) {
   const [busy, setBusy] = useState<'pdf' | 'xlsx' | 'csv' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const isDisabled = disabled || !reportData || busy !== null
+  const showBrandingSelector = Boolean(
+    onBrandingPresetChange && (hasPersonalBranding || teamBrandingLabel)
+  )
 
   const handlePdf = async () => {
     if (!reportData) return
@@ -58,6 +72,28 @@ export function ExportToolbar({ reportData, disabled }: ExportToolbarProps) {
   return (
     <div className="flex flex-col items-end gap-1">
       <div className="flex flex-wrap items-center gap-2">
+        {showBrandingSelector && onBrandingPresetChange ? (
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 shadow-sm">
+            <Palette className="h-3.5 w-3.5 text-slate-400" />
+            <span className="sr-only">Report Branding</span>
+            <select
+              value={brandingPreset}
+              onChange={(e) =>
+                onBrandingPresetChange(e.target.value as BrandingPreset)
+              }
+              className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+            >
+              <option value="generic">Generic PocketCloud</option>
+              {hasPersonalBranding ? (
+                <option value="personal">My Branding</option>
+              ) : null}
+              {teamBrandingLabel ? (
+                <option value="team">Team: {teamBrandingLabel}</option>
+              ) : null}
+            </select>
+          </label>
+        ) : null}
+
         <button
           type="button"
           onClick={handlePdf}

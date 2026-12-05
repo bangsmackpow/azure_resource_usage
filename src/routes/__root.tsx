@@ -7,26 +7,37 @@ import {
   redirect,
   useRouterState,
 } from '@tanstack/react-router'
+import { AppShell } from '@/components/AppShell'
 import type { RouterContext } from '@/router'
 import { getSessionFn } from '@/server/fns/auth'
-import { AppShell } from '@/components/AppShell'
 import appCss from '@/styles/app.css?url'
+
+const PUBLIC_PATHS = ['/login', '/forgot-password', '/reset-password']
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'Azure Cost Estimator — List-Price Reporting' },
+      { title: 'PocketCloud — Cloud Inventory & Cost Reporting' },
     ],
     links: [{ rel: 'stylesheet', href: appCss }],
   }),
   beforeLoad: async ({ location }) => {
     const session = await getSessionFn()
-    if (!session.authenticated && location.pathname !== '/login') {
-      throw redirect({ to: '/login' })
+    const isPublic = PUBLIC_PATHS.some((p) => location.pathname === p)
+
+    if (!session.authenticated && !isPublic) {
+      const target =
+        location.pathname && location.pathname !== '/'
+          ? `${location.pathname}${location.searchStr || ''}`
+          : undefined
+      throw redirect({
+        to: '/login',
+        search: target ? { redirect: target } : {},
+      })
     }
-    if (session.authenticated && location.pathname === '/login') {
+    if (session.authenticated && isPublic) {
       throw redirect({ to: '/' })
     }
     return { session }
@@ -38,7 +49,7 @@ function RootDocument() {
   const { queryClient } = Route.useRouteContext()
   const { session } = Route.useRouteContext()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const isLogin = pathname === '/login'
+  const isPublic = PUBLIC_PATHS.some((p) => pathname === p)
 
   return (
     <html lang="en">
@@ -47,7 +58,7 @@ function RootDocument() {
       </head>
       <body>
         <QueryClientProvider client={queryClient}>
-          {isLogin || !session.authenticated ? (
+          {isPublic || !session.authenticated ? (
             <Outlet />
           ) : (
             <AppShell session={session}>

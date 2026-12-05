@@ -1,21 +1,21 @@
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import {
   LayoutDashboard,
   Table2,
   UploadCloud,
   History,
+  Users,
   Settings,
   Cloud,
   LogOut,
-  ShieldCheck,
+  UserCircle2,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { logoutFn } from '@/server/fns/auth'
+import { useState, type ReactNode } from 'react'
+import { authClient } from '@/lib/auth-client'
 import type { SessionInfo } from '@/server/auth'
 
 interface AppShellProps {
   session: SessionInfo
-  customerName?: string
   children: ReactNode
 }
 
@@ -24,16 +24,25 @@ const NAV_ITEMS = [
   { to: '/inventory', label: 'Inventory & Pricing', icon: Table2 },
   { to: '/import', label: 'Capture / Import', icon: UploadCloud },
   { to: '/snapshots', label: 'Snapshot History', icon: History },
+  { to: '/teams', label: 'Teams', icon: Users },
   { to: '/settings', label: 'Settings & Branding', icon: Settings },
 ] as const
 
-export function AppShell({ session, customerName, children }: AppShellProps) {
+export function AppShell({ session, children }: AppShellProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const navigate = useNavigate()
+  const router = useRouter()
+  const [signingOut, setSigningOut] = useState(false)
 
   const handleLogout = async () => {
-    await logoutFn()
-    await navigate({ to: '/login' })
+    setSigningOut(true)
+    try {
+      await authClient.signOut()
+      await router.invalidate()
+      await navigate({ to: '/login' })
+    } finally {
+      setSigningOut(false)
+    }
   }
 
   return (
@@ -46,10 +55,10 @@ export function AppShell({ session, customerName, children }: AppShellProps) {
           </div>
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold tracking-tight text-white">
-              Azure Cost Estimator
+              PocketCloud
             </div>
             <div className="truncate text-[11px] text-slate-400">
-              {customerName || 'Single-Tenant Workspace'}
+              Built by Vets · Cloud Inventory
             </div>
           </div>
         </div>
@@ -79,37 +88,37 @@ export function AppShell({ session, customerName, children }: AppShellProps) {
         </nav>
 
         <div className="border-t border-slate-800 p-4 text-xs text-slate-400">
-          <div className="flex items-center gap-1.5 text-slate-300">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            <span className="truncate">
-              {session.authMode === 'cloudflare_access'
-                ? session.userEmail
-                : session.authMode === 'open_dev'
-                  ? 'Local Dev Mode'
-                  : 'Single-Tenant Session'}
-            </span>
+          <div className="flex items-center gap-2 text-slate-200">
+            <UserCircle2 className="h-5 w-5 shrink-0 text-sky-400" />
+            <div className="min-w-0">
+              <div className="truncate font-medium text-slate-100">
+                {session.user?.name || 'PocketCloud User'}
+              </div>
+              <div className="truncate text-[11px] text-slate-400">
+                {session.user?.email}
+              </div>
+            </div>
           </div>
-          {session.authMode === 'password' ? (
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </button>
-          ) : null}
+          <button
+            type="button"
+            onClick={handleLogout}
+            disabled={signingOut}
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            {signingOut ? 'Signing out...' : 'Sign Out'}
+          </button>
         </div>
       </aside>
 
       {/* Mobile Top Nav */}
-      <div className="flex flex-1 flex-col min-w-0">
-        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3 md:hidden">
           <div className="flex items-center gap-2 font-semibold text-slate-900">
             <Cloud className="h-5 w-5 text-sky-600" />
-            <span>Azure Cost Estimator</span>
+            <span>PocketCloud</span>
           </div>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {NAV_ITEMS.map((item) => (
               <Link
                 key={item.to}
@@ -123,6 +132,14 @@ export function AppShell({ session, customerName, children }: AppShellProps) {
                 {item.label.split(' ')[0]}
               </Link>
             ))}
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={signingOut}
+              className="rounded-md border border-slate-200 px-2 py-1 font-medium text-slate-600 hover:bg-slate-100"
+            >
+              Sign Out
+            </button>
           </div>
         </header>
 

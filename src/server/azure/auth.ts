@@ -1,6 +1,7 @@
-import { env } from 'cloudflare:workers'
-import { decryptSecret, getSessionSecret } from '@/server/auth'
-import { getRawSettings } from '@/server/db/queries'
+import { getEncryptionKey } from '@/server/auth'
+import { decryptSecret } from '@/server/crypto'
+import type { AppDb } from '@/server/db/client'
+import { getRawUserSettings } from '@/server/db/queries'
 
 export interface AzureCredentials {
   tenantId: string
@@ -15,29 +16,35 @@ export interface AzureSubscription {
   state: string
 }
 
+/**
+ * Resolves private Azure Service Principal credentials strictly for the given user.
+ * Never falls back to global environment variables or any teammate's credentials.
+ */
 export async function resolveAzureCredentials(
-  db: D1Database
+  db: AppDb,
+  userId: string
 ): Promise<AzureCredentials | null> {
-  const row = await getRawSettings(db)
-  let tenantId = row?.azure_tenant_id || env.AZURE_TENANT_ID || ''
-  let clientId = row?.azure_client_id || env.AZURE_CLIENT_ID || ''
-  let clientSecret = env.AZURE_CLIENT_SECRET || ''
+  const row = await getRawUserSettings(db, userId)
+  if (!row) return null
 
-  if (row?.azure_client_secret_enc) {
+  const tenantId = (row.azureTenantId ?? '').trim()
+  const clientId = (row.azureClientId ?? '').trim()
+  let clientSecret = ''
+
+  if (row.azureClientSecretEnc) {
     try {
-      clientSecret = await decryptSecret(
-        row.azure_client_secret_enc,
-        getSessionSecret()
-      )
+      clientSecret = (
+        await decryptSecret(row.azureClientSecretEnc, getEncryptionKey())
+      ).trim()
     } catch {
-      // Fall back to env secret if decryption fails (e.g., rotated SESSION_SECRET)
+      return null
     }
   }
 
   let subscriptionIds: string[] = []
-  if (row?.azure_subscription_ids) {
+  if (row.azureSubscriptionIds) {
     try {
-      const parsed = JSON.parse(row.azure_subscription_ids) as unknown
+      const parsed = JSON.parse(row.azureSubscriptionIds) as unknown
       if (Array.isArray(parsed)) {
         subscriptionIds = parsed.filter(
           (s): s is string => typeof s === 'string' && s.trim().length > 0
@@ -47,15 +54,6 @@ export async function resolveAzureCredentials(
       subscriptionIds = []
     }
   }
-  if (subscriptionIds.length === 0 && env.AZURE_SUBSCRIPTION_IDS) {
-    subscriptionIds = env.AZURE_SUBSCRIPTION_IDS.split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-  }
-
-  tenantId = tenantId.trim()
-  clientId = clientId.trim()
-  clientSecret = clientSecret.trim()
 
   if (!tenantId || !clientId || !clientSecret) {
     return null

@@ -1,38 +1,30 @@
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { SUPPORTED_CURRENCIES } from '@/lib/types'
-import { encryptSecret, getSessionSecret, requireAuth } from '@/server/auth'
+import { getEncryptionKey, requireAuth } from '@/server/auth'
 import {
   getAzureAccessToken,
   listAzureSubscriptions,
   resolveAzureCredentials,
 } from '@/server/azure/auth'
-import { ensureDbInitialized, getDb } from '@/server/db/client'
-import {
-  clearPriceCache,
-  getPriceCacheStats,
-  getSettings,
-  upsertSettings,
-} from '@/server/db/queries'
+import { encryptSecret } from '@/server/crypto'
+import { getDb } from '@/server/db/client'
+import { getUserSettings, upsertUserSettings } from '@/server/db/queries'
 
 export const getSettingsFn = createServerFn({ method: 'GET' }).handler(
   async () => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
-    const [settings, cacheStats] = await Promise.all([
-      getSettings(db),
-      getPriceCacheStats(db),
-    ])
-    return { settings, cacheStats }
+    const settings = await getUserSettings(db, user.id)
+    return { settings }
   }
 )
 
 export const updateSettingsFn = createServerFn({ method: 'POST' })
   .validator(
     z.object({
-      customerName: z.string().min(1).max(160).optional(),
-      preparedBy: z.string().min(1).max(160).optional(),
+      customerName: z.string().max(160).optional(),
+      preparedBy: z.string().max(160).optional(),
       currencyCode: z.enum(SUPPORTED_CURRENCIES).optional(),
       hoursPerMonth: z.number().min(1).max(744).optional(),
       logoDataUrl: z.string().max(350000).nullable().optional(),
@@ -44,19 +36,18 @@ export const updateSettingsFn = createServerFn({ method: 'POST' })
     })
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
 
     let azureClientSecretEnc: string | undefined
     if (data.azureClientSecret && data.azureClientSecret.trim().length > 0) {
       azureClientSecretEnc = await encryptSecret(
         data.azureClientSecret.trim(),
-        getSessionSecret()
+        getEncryptionKey()
       )
     }
 
-    const updated = await upsertSettings(db, {
+    const updated = await upsertUserSettings(db, user.id, {
       customerName: data.customerName?.trim(),
       preparedBy: data.preparedBy?.trim(),
       currencyCode: data.currencyCode,
@@ -83,11 +74,10 @@ export const testAzureConnectionFn = createServerFn({ method: 'POST' })
       .optional()
   )
   .handler(async ({ data }) => {
-    await requireAuth()
+    const { user } = await requireAuth()
     const db = getDb()
-    await ensureDbInitialized(db)
 
-    const saved = await resolveAzureCredentials(db)
+    const saved = await resolveAzureCredentials(db, user.id)
     const tenantId = data?.tenantId?.trim() || saved?.tenantId || ''
     const clientId = data?.clientId?.trim() || saved?.clientId || ''
     const clientSecret = data?.clientSecret?.trim() || saved?.clientSecret || ''
@@ -96,7 +86,7 @@ export const testAzureConnectionFn = createServerFn({ method: 'POST' })
       return {
         ok: false as const,
         error:
-          'Tenant ID, Client ID, and Client Secret are required to test the Azure connection.',
+          'Tenant ID, Client ID, and Client Secret are required to test your Azure connection.',
         subscriptions: [],
       }
     }
@@ -120,13 +110,3 @@ export const testAzureConnectionFn = createServerFn({ method: 'POST' })
       }
     }
   })
-
-export const clearPriceCacheFn = createServerFn({ method: 'POST' }).handler(
-  async () => {
-    await requireAuth()
-    const db = getDb()
-    await clearPriceCache(db)
-    const cacheStats = await getPriceCacheStats(db)
-    return { ok: true, cacheStats }
-  }
-)

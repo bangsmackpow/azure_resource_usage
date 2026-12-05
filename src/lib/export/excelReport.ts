@@ -81,7 +81,7 @@ export async function generateExcelReportBuffer(
 
   summaryWs.mergeCells('A1:E1')
   const banner = summaryWs.getCell('A1')
-  banner.value = 'Azure Cloud Infrastructure — List Price Cost Assessment'
+  banner.value = 'PocketCloud — Cloud Infrastructure List Price Cost Assessment'
   banner.font = { bold: true, size: 15, color: { argb: 'FFFFFFFF' } }
   banner.fill = {
     type: 'pattern',

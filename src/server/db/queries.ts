@@ -1,7 +1,8 @@
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import type {
   AppSettings,
+  CloudProvider,
   CommitmentType,
-  CompactResourceProperties,
   NormalizedAzureResource,
   PricingStatus,
   RetailPriceItem,
@@ -9,81 +10,31 @@ import type {
   SnapshotResource,
   SnapshotSource,
   SnapshotSummary,
+  TeamBranding,
+  TeamInvitationInfo,
+  TeamInvitationStatus,
+  TeamInviteRole,
+  TeamMemberInfo,
+  TeamRole,
+  TeamSummary,
 } from '@/lib/types'
-
-interface SettingsRow {
-  id: string
-  customer_name: string
-  prepared_by: string
-  currency_code: string
-  hours_per_month: number
-  logo_data_url: string | null
-  azure_tenant_id: string | null
-  azure_client_id: string | null
-  azure_client_secret_enc: string | null
-  azure_subscription_ids: string
-  updated_at: string
-}
-
-interface SnapshotRow {
-  id: string
-  name: string
-  source: string
-  currency_code: string
-  hours_per_month: number
-  subscription_count: number
-  resource_count: number
-  priced_count: number
-  estimated_count: number
-  unmapped_count: number
-  free_count: number
-  total_monthly_payg: number
-  total_monthly_ri1y: number
-  total_monthly_ri3y: number
-  notes: string | null
-  created_at: string
-}
-
-interface SnapshotResourceRow {
-  id: string
-  snapshot_id: string
-  arm_id: string
-  subscription_id: string
-  subscription_name: string | null
-  resource_group: string
-  name: string
-  resource_type: string
-  service_category: string
-  location: string
-  sku_name: string | null
-  sku_tier: string | null
-  kind: string | null
-  power_state: string | null
-  tags_json: string
-  properties_json: string
-  pricing_status: string
-  pricing_basis: string | null
-  meter_name: string | null
-  product_name: string | null
-  unit_of_measure: string | null
-  quantity: number
-  unit_price_payg: number
-  monthly_payg: number
-  monthly_ri1y: number
-  monthly_ri3y: number
-  ri1y_eligible: number
-  ri3y_eligible: number
-  ri1y_type: string | null
-  ri3y_type: string | null
-  monitor_metric_name: string | null
-  monitor_metric_value: number | null
-  monitor_metric_unit: string | null
-  is_overridden: number
-  override_monthly_payg: number | null
-  override_quantity: number | null
-  override_notes: string | null
-  raw_retail_items_json: string | null
-}
+import {
+  canDeleteTeam,
+  canManageSnapshot,
+  canManageTeam,
+  canViewOrEditSnapshot,
+} from '@/server/authz'
+import type { AppDb } from '@/server/db/client'
+import {
+  priceCache,
+  snapshotResources,
+  snapshots,
+  teamInvitations,
+  teamMembers,
+  teams,
+  user,
+  userSettings,
+} from '@/server/db/schema'
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback
@@ -94,93 +45,128 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function mapSnapshotRow(row: SnapshotRow): SnapshotSummary {
-  return {
-    id: row.id,
-    name: row.name,
-    source: row.source as SnapshotSource,
-    currencyCode: row.currency_code,
-    hoursPerMonth: row.hours_per_month,
-    subscriptionCount: row.subscription_count,
-    resourceCount: row.resource_count,
-    pricedCount: row.priced_count,
-    estimatedCount: row.estimated_count,
-    unmappedCount: row.unmapped_count,
-    freeCount: row.free_count,
-    totalMonthlyPayg: row.total_monthly_payg,
-    totalMonthlyRi1y: row.total_monthly_ri1y,
-    totalMonthlyRi3y: row.total_monthly_ri3y,
-    notes: row.notes,
-    createdAt: row.created_at,
-  }
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase()
 }
 
-function mapResourceRow(row: SnapshotResourceRow): SnapshotResource {
+function slugifyTeamName(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+  return base || 'team'
+}
+
+function mapResourceRow(
+  row: typeof snapshotResources.$inferSelect
+): SnapshotResource {
   return {
     id: row.id,
-    snapshotId: row.snapshot_id,
-    armId: row.arm_id,
-    subscriptionId: row.subscription_id,
-    subscriptionName: row.subscription_name,
-    resourceGroup: row.resource_group,
+    snapshotId: row.snapshotId,
+    armId: row.armId,
+    subscriptionId: row.subscriptionId,
+    subscriptionName: row.subscriptionName,
+    resourceGroup: row.resourceGroup,
     name: row.name,
-    resourceType: row.resource_type,
-    serviceCategory: row.service_category as ServiceCategory,
+    resourceType: row.resourceType,
+    serviceCategory: row.serviceCategory as ServiceCategory,
     location: row.location,
-    skuName: row.sku_name,
-    skuTier: row.sku_tier,
+    skuName: row.skuName,
+    skuTier: row.skuTier,
     kind: row.kind,
-    powerState: row.power_state,
-    tags: safeJsonParse<Record<string, string>>(row.tags_json, {}),
-    properties: safeJsonParse<CompactResourceProperties>(
-      row.properties_json,
-      {}
-    ),
-    pricingStatus: row.pricing_status as PricingStatus,
-    pricingBasis: row.pricing_basis,
-    meterName: row.meter_name,
-    productName: row.product_name,
-    unitOfMeasure: row.unit_of_measure,
+    powerState: row.powerState,
+    tags: safeJsonParse<Record<string, string>>(row.tagsJson, {}),
+    properties: safeJsonParse(row.propertiesJson, {}),
+    pricingStatus: row.pricingStatus as PricingStatus,
+    pricingBasis: row.pricingBasis,
+    meterName: row.meterName,
+    productName: row.productName,
+    unitOfMeasure: row.unitOfMeasure,
     quantity: row.quantity,
-    unitPricePayg: row.unit_price_payg,
-    monthlyPayg: row.monthly_payg,
-    monthlyRi1y: row.monthly_ri1y,
-    monthlyRi3y: row.monthly_ri3y,
-    ri1yEligible: row.ri1y_eligible === 1,
-    ri3yEligible: row.ri3y_eligible === 1,
-    ri1yType: (row.ri1y_type as CommitmentType) ?? null,
-    ri3yType: (row.ri3y_type as CommitmentType) ?? null,
-    monitorMetricName: row.monitor_metric_name,
-    monitorMetricValue: row.monitor_metric_value,
-    monitorMetricUnit: row.monitor_metric_unit,
-    isOverridden: row.is_overridden === 1,
-    overrideMonthlyPayg: row.override_monthly_payg,
-    overrideQuantity: row.override_quantity,
-    overrideNotes: row.override_notes,
+    unitPricePayg: row.unitPricePayg,
+    monthlyPayg: row.monthlyPayg,
+    monthlyRi1y: row.monthlyRi1y,
+    monthlyRi3y: row.monthlyRi3y,
+    ri1yEligible: row.ri1yEligible === 1,
+    ri3yEligible: row.ri3yEligible === 1,
+    ri1yType: (row.ri1yType as CommitmentType) ?? null,
+    ri3yType: (row.ri3yType as CommitmentType) ?? null,
+    monitorMetricName: row.monitorMetricName,
+    monitorMetricValue: row.monitorMetricValue,
+    monitorMetricUnit: row.monitorMetricUnit,
+    isOverridden: row.isOverridden === 1,
+    overrideMonthlyPayg: row.overrideMonthlyPayg,
+    overrideQuantity: row.overrideQuantity,
+    overrideNotes: row.overrideNotes,
+    overrideUpdatedByName: row.overrideUpdatedByName,
     rawRetailItems: safeJsonParse<RetailPriceItem[]>(
-      row.raw_retail_items_json,
+      row.rawRetailItemsJson,
       []
     ),
   }
 }
 
-export async function getRawSettings(
-  db: D1Database
-): Promise<SettingsRow | null> {
+function mapSnapshotSummary(
+  row: typeof snapshots.$inferSelect,
+  opts: {
+    viewerUserId: string
+    ownerName: string
+    teamName: string | null
+  }
+): SnapshotSummary {
+  return {
+    id: row.id,
+    ownerUserId: row.ownerUserId,
+    ownerName: opts.ownerName,
+    teamId: row.teamId,
+    teamName: opts.teamName,
+    isOwner: row.ownerUserId === opts.viewerUserId,
+    cloudProvider: (row.cloudProvider as CloudProvider) || 'azure',
+    name: row.name,
+    source: row.source as SnapshotSource,
+    currencyCode: row.currencyCode,
+    hoursPerMonth: row.hoursPerMonth,
+    subscriptionCount: row.subscriptionCount,
+    resourceCount: row.resourceCount,
+    pricedCount: row.pricedCount,
+    estimatedCount: row.estimatedCount,
+    unmappedCount: row.unmappedCount,
+    freeCount: row.freeCount,
+    totalMonthlyPayg: row.totalMonthlyPayg,
+    totalMonthlyRi1y: row.totalMonthlyRi1y,
+    totalMonthlyRi3y: row.totalMonthlyRi3y,
+    notes: row.notes,
+    createdAt: row.createdAt,
+  }
+}
+
+// =========================================================
+// User Settings & Private Credentials
+// =========================================================
+
+export async function getRawUserSettings(
+  db: AppDb,
+  userId: string
+): Promise<typeof userSettings.$inferSelect | null> {
   const row = await db
-    .prepare('SELECT * FROM settings WHERE id = ?')
-    .bind('default')
-    .first<SettingsRow>()
+    .select()
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .get()
   return row ?? null
 }
 
-export async function getSettings(db: D1Database): Promise<AppSettings> {
-  const row = await getRawSettings(db)
+export async function getUserSettings(
+  db: AppDb,
+  userId: string
+): Promise<AppSettings> {
+  const row = await getRawUserSettings(db, userId)
   if (!row) {
     return {
-      id: 'default',
-      customerName: 'Customer Organization',
-      preparedBy: 'Cloud Advisory Practice',
+      userId,
+      customerName: '',
+      preparedBy: '',
       currencyCode: 'USD',
       hoursPerMonth: 730,
       logoDataUrl: null,
@@ -192,25 +178,23 @@ export async function getSettings(db: D1Database): Promise<AppSettings> {
     }
   }
   return {
-    id: row.id,
-    customerName: row.customer_name,
-    preparedBy: row.prepared_by,
-    currencyCode: row.currency_code,
-    hoursPerMonth: row.hours_per_month,
-    logoDataUrl: row.logo_data_url,
-    azureTenantId: row.azure_tenant_id,
-    azureClientId: row.azure_client_id,
-    hasClientSecret: Boolean(row.azure_client_secret_enc),
-    azureSubscriptionIds: safeJsonParse<string[]>(
-      row.azure_subscription_ids,
-      []
-    ),
-    updatedAt: row.updated_at,
+    userId: row.userId,
+    customerName: row.customerName,
+    preparedBy: row.preparedBy,
+    currencyCode: row.currencyCode,
+    hoursPerMonth: row.hoursPerMonth,
+    logoDataUrl: row.logoDataUrl,
+    azureTenantId: row.azureTenantId,
+    azureClientId: row.azureClientId,
+    hasClientSecret: Boolean(row.azureClientSecretEnc),
+    azureSubscriptionIds: safeJsonParse<string[]>(row.azureSubscriptionIds, []),
+    updatedAt: row.updatedAt,
   }
 }
 
-export async function upsertSettings(
-  db: D1Database,
+export async function upsertUserSettings(
+  db: AppDb,
+  userId: string,
   patch: {
     customerName?: string
     preparedBy?: string
@@ -224,29 +208,27 @@ export async function upsertSettings(
     azureSubscriptionIds?: string[]
   }
 ): Promise<AppSettings> {
-  const existing = await getRawSettings(db)
+  const existing = await getRawUserSettings(db, userId)
   const now = new Date().toISOString()
 
-  const customerName =
-    patch.customerName ?? existing?.customer_name ?? 'Customer Organization'
-  const preparedBy =
-    patch.preparedBy ?? existing?.prepared_by ?? 'Cloud Advisory Practice'
-  const currencyCode = patch.currencyCode ?? existing?.currency_code ?? 'USD'
-  const hoursPerMonth = patch.hoursPerMonth ?? existing?.hours_per_month ?? 730
+  const customerName = patch.customerName ?? existing?.customerName ?? ''
+  const preparedBy = patch.preparedBy ?? existing?.preparedBy ?? ''
+  const currencyCode = patch.currencyCode ?? existing?.currencyCode ?? 'USD'
+  const hoursPerMonth = patch.hoursPerMonth ?? existing?.hoursPerMonth ?? 730
   const logoDataUrl =
     patch.logoDataUrl !== undefined
       ? patch.logoDataUrl
-      : (existing?.logo_data_url ?? null)
+      : (existing?.logoDataUrl ?? null)
   const azureTenantId =
     patch.azureTenantId !== undefined
       ? patch.azureTenantId
-      : (existing?.azure_tenant_id ?? null)
+      : (existing?.azureTenantId ?? null)
   const azureClientId =
     patch.azureClientId !== undefined
       ? patch.azureClientId
-      : (existing?.azure_client_id ?? null)
+      : (existing?.azureClientId ?? null)
 
-  let azureClientSecretEnc = existing?.azure_client_secret_enc ?? null
+  let azureClientSecretEnc = existing?.azureClientSecretEnc ?? null
   if (patch.clearClientSecret) {
     azureClientSecretEnc = null
   } else if (patch.azureClientSecretEnc !== undefined) {
@@ -256,29 +238,12 @@ export async function upsertSettings(
   const azureSubscriptionIds =
     patch.azureSubscriptionIds !== undefined
       ? JSON.stringify(patch.azureSubscriptionIds)
-      : (existing?.azure_subscription_ids ?? '[]')
+      : (existing?.azureSubscriptionIds ?? '[]')
 
   await db
-    .prepare(
-      `INSERT INTO settings (
-        id, customer_name, prepared_by, currency_code, hours_per_month,
-        logo_data_url, azure_tenant_id, azure_client_id, azure_client_secret_enc,
-        azure_subscription_ids, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        customer_name = excluded.customer_name,
-        prepared_by = excluded.prepared_by,
-        currency_code = excluded.currency_code,
-        hours_per_month = excluded.hours_per_month,
-        logo_data_url = excluded.logo_data_url,
-        azure_tenant_id = excluded.azure_tenant_id,
-        azure_client_id = excluded.azure_client_id,
-        azure_client_secret_enc = excluded.azure_client_secret_enc,
-        azure_subscription_ids = excluded.azure_subscription_ids,
-        updated_at = excluded.updated_at`
-    )
-    .bind(
-      'default',
+    .insert(userSettings)
+    .values({
+      userId,
       customerName,
       preparedBy,
       currencyCode,
@@ -288,35 +253,802 @@ export async function upsertSettings(
       azureClientId,
       azureClientSecretEnc,
       azureSubscriptionIds,
-      now
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: userSettings.userId,
+      set: {
+        customerName,
+        preparedBy,
+        currencyCode,
+        hoursPerMonth,
+        logoDataUrl,
+        azureTenantId,
+        azureClientId,
+        azureClientSecretEnc,
+        azureSubscriptionIds,
+        updatedAt: now,
+      },
+    })
+
+  return getUserSettings(db, userId)
+}
+
+// =========================================================
+// Teams, Membership & Invitations
+// =========================================================
+
+export async function getUserTeamIds(
+  db: AppDb,
+  userId: string
+): Promise<string[]> {
+  const rows = await db
+    .select({ teamId: teamMembers.teamId })
+    .from(teamMembers)
+    .where(eq(teamMembers.userId, userId))
+    .all()
+  return rows.map((r) => r.teamId)
+}
+
+export async function getTeamMembership(
+  db: AppDb,
+  teamId: string,
+  userId: string
+): Promise<typeof teamMembers.$inferSelect | null> {
+  const row = await db
+    .select()
+    .from(teamMembers)
+    .where(
+      and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId))
     )
-    .run()
-
-  return getSettings(db)
+    .get()
+  return row ?? null
 }
 
-export async function listSnapshots(db: D1Database): Promise<SnapshotSummary[]> {
-  const res = await db
-    .prepare('SELECT * FROM snapshots ORDER BY created_at DESC')
-    .all<SnapshotRow>()
-  return (res.results ?? []).map(mapSnapshotRow)
+export async function getTeamBranding(
+  db: AppDb,
+  teamId: string
+): Promise<TeamBranding | null> {
+  const row = await db
+    .select()
+    .from(teams)
+    .where(eq(teams.id, teamId))
+    .get()
+  if (!row) return null
+  return {
+    teamId: row.id,
+    teamName: row.name,
+    customerName: row.brandCustomerName,
+    preparedBy: row.brandPreparedBy,
+    logoDataUrl: row.brandLogoDataUrl,
+  }
 }
 
-export async function getSnapshot(
-  db: D1Database,
-  id: string
+export async function listUserTeams(
+  db: AppDb,
+  userId: string
+): Promise<TeamSummary[]> {
+  const myMemberships = await db
+    .select()
+    .from(teamMembers)
+    .where(eq(teamMembers.userId, userId))
+    .all()
+
+  if (myMemberships.length === 0) return []
+
+  const myRoleByTeam = new Map<string, TeamRole>()
+  for (const m of myMemberships) {
+    myRoleByTeam.set(m.teamId, m.role as TeamRole)
+  }
+
+  const teamIds = myMemberships.map((m) => m.teamId)
+  const teamRows = await db
+    .select()
+    .from(teams)
+    .where(inArray(teams.id, teamIds))
+    .orderBy(asc(teams.name))
+    .all()
+
+  const memberRows = await db
+    .select({
+      id: teamMembers.id,
+      teamId: teamMembers.teamId,
+      userId: teamMembers.userId,
+      role: teamMembers.role,
+      joinedAt: teamMembers.joinedAt,
+      name: user.name,
+      email: user.email,
+      image: user.image,
+    })
+    .from(teamMembers)
+    .innerJoin(user, eq(teamMembers.userId, user.id))
+    .where(inArray(teamMembers.teamId, teamIds))
+    .orderBy(asc(teamMembers.joinedAt))
+    .all()
+
+  const inviteRows = await db
+    .select({
+      id: teamInvitations.id,
+      teamId: teamInvitations.teamId,
+      email: teamInvitations.email,
+      role: teamInvitations.role,
+      invitedByUserId: teamInvitations.invitedByUserId,
+      token: teamInvitations.token,
+      status: teamInvitations.status,
+      expiresAt: teamInvitations.expiresAt,
+      createdAt: teamInvitations.createdAt,
+      invitedByName: user.name,
+    })
+    .from(teamInvitations)
+    .innerJoin(user, eq(teamInvitations.invitedByUserId, user.id))
+    .where(
+      and(
+        inArray(teamInvitations.teamId, teamIds),
+        eq(teamInvitations.status, 'pending')
+      )
+    )
+    .orderBy(desc(teamInvitations.createdAt))
+    .all()
+
+  const teamNameById = new Map(teamRows.map((t) => [t.id, t.name]))
+
+  const membersByTeam = new Map<string, TeamMemberInfo[]>()
+  for (const row of memberRows) {
+    const list = membersByTeam.get(row.teamId) ?? []
+    list.push({
+      id: row.id,
+      teamId: row.teamId,
+      userId: row.userId,
+      name: row.name,
+      email: row.email,
+      image: row.image,
+      role: row.role as TeamRole,
+      joinedAt: row.joinedAt,
+    })
+    membersByTeam.set(row.teamId, list)
+  }
+
+  const invitesByTeam = new Map<string, TeamInvitationInfo[]>()
+  for (const row of inviteRows) {
+    const list = invitesByTeam.get(row.teamId) ?? []
+    list.push({
+      id: row.id,
+      teamId: row.teamId,
+      teamName: teamNameById.get(row.teamId) ?? 'Team',
+      email: row.email,
+      role: row.role as TeamInviteRole,
+      invitedByUserId: row.invitedByUserId,
+      invitedByName: row.invitedByName,
+      token: row.token,
+      status: row.status as TeamInvitationStatus,
+      expiresAt: row.expiresAt,
+      createdAt: row.createdAt,
+    })
+    invitesByTeam.set(row.teamId, list)
+  }
+
+  return teamRows.map((t) => {
+    const role = myRoleByTeam.get(t.id) ?? 'member'
+    const members = membersByTeam.get(t.id) ?? []
+    const pendingInvitations = canManageTeam(role)
+      ? (invitesByTeam.get(t.id) ?? [])
+      : []
+    return {
+      id: t.id,
+      name: t.name,
+      slug: t.slug,
+      role,
+      memberCount: members.length,
+      brandCustomerName: t.brandCustomerName,
+      brandPreparedBy: t.brandPreparedBy,
+      brandLogoDataUrl: t.brandLogoDataUrl,
+      members,
+      pendingInvitations,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+    }
+  })
+}
+
+export async function createTeam(
+  db: AppDb,
+  userId: string,
+  input: { name: string }
+): Promise<TeamSummary> {
+  const cleanName = input.name.trim()
+  if (!cleanName) throw new Error('Team name is required')
+
+  const now = new Date().toISOString()
+  const teamId = crypto.randomUUID()
+  const slug = `${slugifyTeamName(cleanName)}-${teamId.slice(0, 6)}`
+
+  await db.batch([
+    db.insert(teams).values({
+      id: teamId,
+      name: cleanName,
+      slug,
+      createdByUserId: userId,
+      brandCustomerName: null,
+      brandPreparedBy: null,
+      brandLogoDataUrl: null,
+      createdAt: now,
+      updatedAt: now,
+    }),
+    db.insert(teamMembers).values({
+      id: crypto.randomUUID(),
+      teamId,
+      userId,
+      role: 'owner',
+      joinedAt: now,
+    }),
+  ])
+
+  const all = await listUserTeams(db, userId)
+  const created = all.find((t) => t.id === teamId)
+  if (!created) throw new Error('Failed to create team')
+  return created
+}
+
+export async function updateTeam(
+  db: AppDb,
+  teamId: string,
+  actorUserId: string,
+  patch: {
+    name?: string
+    brandCustomerName?: string | null
+    brandPreparedBy?: string | null
+    brandLogoDataUrl?: string | null
+  }
+): Promise<TeamSummary> {
+  const membership = await getTeamMembership(db, teamId, actorUserId)
+  if (!membership || !canManageTeam(membership.role as TeamRole)) {
+    throw new Error('FORBIDDEN: Only team owners and admins can update team settings.')
+  }
+
+  const existing = await db
+    .select()
+    .from(teams)
+    .where(eq(teams.id, teamId))
+    .get()
+  if (!existing) throw new Error('Team not found')
+
+  const now = new Date().toISOString()
+  await db
+    .update(teams)
+    .set({
+      name: patch.name?.trim() || existing.name,
+      brandCustomerName:
+        patch.brandCustomerName !== undefined
+          ? patch.brandCustomerName?.trim() || null
+          : existing.brandCustomerName,
+      brandPreparedBy:
+        patch.brandPreparedBy !== undefined
+          ? patch.brandPreparedBy?.trim() || null
+          : existing.brandPreparedBy,
+      brandLogoDataUrl:
+        patch.brandLogoDataUrl !== undefined
+          ? patch.brandLogoDataUrl
+          : existing.brandLogoDataUrl,
+      updatedAt: now,
+    })
+    .where(eq(teams.id, teamId))
+
+  const all = await listUserTeams(db, actorUserId)
+  const updated = all.find((t) => t.id === teamId)
+  if (!updated) throw new Error('Team not found')
+  return updated
+}
+
+export async function deleteTeam(
+  db: AppDb,
+  teamId: string,
+  actorUserId: string
+): Promise<void> {
+  const membership = await getTeamMembership(db, teamId, actorUserId)
+  if (!membership || !canDeleteTeam(membership.role as TeamRole)) {
+    throw new Error('FORBIDDEN: Only the team owner can delete this team.')
+  }
+
+  // Explicitly revert shared snapshots back to private before deleting team
+  await db
+    .update(snapshots)
+    .set({ teamId: null })
+    .where(eq(snapshots.teamId, teamId))
+
+  await db.delete(teams).where(eq(teams.id, teamId))
+}
+
+export async function createTeamInvitation(
+  db: AppDb,
+  input: {
+    teamId: string
+    email: string
+    role: TeamInviteRole
+    invitedByUserId: string
+  }
+): Promise<{
+  invitation: TeamInvitationInfo
+  teamName: string
+  inviterName: string
+}> {
+  const membership = await getTeamMembership(
+    db,
+    input.teamId,
+    input.invitedByUserId
+  )
+  if (!membership || !canManageTeam(membership.role as TeamRole)) {
+    throw new Error('FORBIDDEN: Only team owners and admins can invite members.')
+  }
+
+  const email = normalizeEmail(input.email)
+  if (!email) throw new Error('Email address is required')
+
+  const teamRow = await db
+    .select()
+    .from(teams)
+    .where(eq(teams.id, input.teamId))
+    .get()
+  if (!teamRow) throw new Error('Team not found')
+
+  const inviterRow = await db
+    .select()
+    .from(user)
+    .where(eq(user.id, input.invitedByUserId))
+    .get()
+  const inviterName = inviterRow?.name || inviterRow?.email || 'A teammate'
+
+  // Check if user with this email is already a member
+  const existingUser = await db
+    .select({ id: user.id })
+    .from(user)
+    .where(eq(sql`lower(${user.email})`, email))
+    .get()
+
+  if (existingUser) {
+    const existingMember = await getTeamMembership(
+      db,
+      input.teamId,
+      existingUser.id
+    )
+    if (existingMember) {
+      throw new Error(`${email} is already a member of ${teamRow.name}.`)
+    }
+  }
+
+  // Check for existing pending non-expired invite
+  const existingInvites = await db
+    .select()
+    .from(teamInvitations)
+    .where(
+      and(
+        eq(teamInvitations.teamId, input.teamId),
+        eq(teamInvitations.email, email),
+        eq(teamInvitations.status, 'pending')
+      )
+    )
+    .all()
+
+  const nowMs = Date.now()
+  const activeInvite = existingInvites.find(
+    (inv) => Date.parse(inv.expiresAt) > nowMs
+  )
+  if (activeInvite) {
+    return {
+      invitation: {
+        id: activeInvite.id,
+        teamId: activeInvite.teamId,
+        teamName: teamRow.name,
+        email: activeInvite.email,
+        role: activeInvite.role as TeamInviteRole,
+        invitedByUserId: activeInvite.invitedByUserId,
+        invitedByName: inviterName,
+        token: activeInvite.token,
+        status: activeInvite.status as TeamInvitationStatus,
+        expiresAt: activeInvite.expiresAt,
+        createdAt: activeInvite.createdAt,
+      },
+      teamName: teamRow.name,
+      inviterName,
+    }
+  }
+
+  const id = crypto.randomUUID()
+  const token = `${crypto.randomUUID().replace(/-/g, '')}${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const createdAt = new Date(nowMs).toISOString()
+  const expiresAt = new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString()
+
+  await db.insert(teamInvitations).values({
+    id,
+    teamId: input.teamId,
+    email,
+    role: input.role,
+    invitedByUserId: input.invitedByUserId,
+    token,
+    status: 'pending',
+    expiresAt,
+    createdAt,
+  })
+
+  return {
+    invitation: {
+      id,
+      teamId: input.teamId,
+      teamName: teamRow.name,
+      email,
+      role: input.role,
+      invitedByUserId: input.invitedByUserId,
+      invitedByName: inviterName,
+      token,
+      status: 'pending',
+      expiresAt,
+      createdAt,
+    },
+    teamName: teamRow.name,
+    inviterName,
+  }
+}
+
+export async function listPendingInvitationsForEmail(
+  db: AppDb,
+  email: string
+): Promise<TeamInvitationInfo[]> {
+  const cleanEmail = normalizeEmail(email)
+  const rows = await db
+    .select({
+      id: teamInvitations.id,
+      teamId: teamInvitations.teamId,
+      teamName: teams.name,
+      email: teamInvitations.email,
+      role: teamInvitations.role,
+      invitedByUserId: teamInvitations.invitedByUserId,
+      invitedByName: user.name,
+      token: teamInvitations.token,
+      status: teamInvitations.status,
+      expiresAt: teamInvitations.expiresAt,
+      createdAt: teamInvitations.createdAt,
+    })
+    .from(teamInvitations)
+    .innerJoin(teams, eq(teamInvitations.teamId, teams.id))
+    .innerJoin(user, eq(teamInvitations.invitedByUserId, user.id))
+    .where(
+      and(
+        eq(teamInvitations.email, cleanEmail),
+        eq(teamInvitations.status, 'pending')
+      )
+    )
+    .orderBy(desc(teamInvitations.createdAt))
+    .all()
+
+  const nowMs = Date.now()
+  return rows
+    .filter((r) => Date.parse(r.expiresAt) > nowMs)
+    .map((r) => ({
+      id: r.id,
+      teamId: r.teamId,
+      teamName: r.teamName,
+      email: r.email,
+      role: r.role as TeamInviteRole,
+      invitedByUserId: r.invitedByUserId,
+      invitedByName: r.invitedByName,
+      token: r.token,
+      status: r.status as TeamInvitationStatus,
+      expiresAt: r.expiresAt,
+      createdAt: r.createdAt,
+    }))
+}
+
+export async function acceptTeamInvitation(
+  db: AppDb,
+  input: {
+    invitationId?: string
+    token?: string
+    userId: string
+    userEmail: string
+  }
+): Promise<{ teamId: string }> {
+  const cleanEmail = normalizeEmail(input.userEmail)
+  const row = input.invitationId
+    ? await db
+        .select()
+        .from(teamInvitations)
+        .where(eq(teamInvitations.id, input.invitationId))
+        .get()
+    : input.token
+      ? await db
+          .select()
+          .from(teamInvitations)
+          .where(eq(teamInvitations.token, input.token))
+          .get()
+      : undefined
+
+  if (!row) {
+    throw new Error('Invitation not found.')
+  }
+  if (row.status !== 'pending') {
+    throw new Error(`Invitation is already ${row.status}.`)
+  }
+  if (Date.parse(row.expiresAt) <= Date.now()) {
+    throw new Error('This team invitation has expired.')
+  }
+  if (normalizeEmail(row.email) !== cleanEmail) {
+    throw new Error(
+      `This invitation was sent to ${row.email}. Sign in with that email address to accept it.`
+    )
+  }
+
+  const now = new Date().toISOString()
+  await db.batch([
+    db
+      .insert(teamMembers)
+      .values({
+        id: crypto.randomUUID(),
+        teamId: row.teamId,
+        userId: input.userId,
+        role: row.role,
+        joinedAt: now,
+      })
+      .onConflictDoNothing(),
+    db
+      .update(teamInvitations)
+      .set({ status: 'accepted' })
+      .where(eq(teamInvitations.id, row.id)),
+  ])
+
+  return { teamId: row.teamId }
+}
+
+export async function declineTeamInvitation(
+  db: AppDb,
+  input: { invitationId: string; userEmail: string }
+): Promise<void> {
+  const cleanEmail = normalizeEmail(input.userEmail)
+  const row = await db
+    .select()
+    .from(teamInvitations)
+    .where(eq(teamInvitations.id, input.invitationId))
+    .get()
+  if (!row) throw new Error('Invitation not found.')
+  if (normalizeEmail(row.email) !== cleanEmail) {
+    throw new Error('FORBIDDEN: This invitation does not belong to your account.')
+  }
+  await db
+    .update(teamInvitations)
+    .set({ status: 'declined' })
+    .where(eq(teamInvitations.id, row.id))
+}
+
+export async function revokeTeamInvitation(
+  db: AppDb,
+  input: { invitationId: string; teamId: string; actorUserId: string }
+): Promise<void> {
+  const membership = await getTeamMembership(
+    db,
+    input.teamId,
+    input.actorUserId
+  )
+  if (!membership || !canManageTeam(membership.role as TeamRole)) {
+    throw new Error('FORBIDDEN: Only team owners and admins can revoke invitations.')
+  }
+  await db
+    .update(teamInvitations)
+    .set({ status: 'revoked' })
+    .where(
+      and(
+        eq(teamInvitations.id, input.invitationId),
+        eq(teamInvitations.teamId, input.teamId)
+      )
+    )
+}
+
+export async function removeTeamMember(
+  db: AppDb,
+  input: {
+    teamId: string
+    actorUserId: string
+    targetUserId: string
+  }
+): Promise<void> {
+  const actorMembership = await getTeamMembership(
+    db,
+    input.teamId,
+    input.actorUserId
+  )
+  if (!actorMembership) {
+    throw new Error('FORBIDDEN: You are not a member of this team.')
+  }
+
+  const targetMembership = await getTeamMembership(
+    db,
+    input.teamId,
+    input.targetUserId
+  )
+  if (!targetMembership) {
+    throw new Error('Member not found in this team.')
+  }
+
+  const isSelf = input.actorUserId === input.targetUserId
+  if (!isSelf && !canManageTeam(actorMembership.role as TeamRole)) {
+    throw new Error('FORBIDDEN: Only team owners and admins can remove members.')
+  }
+
+  if (targetMembership.role === 'owner') {
+    const owners = await db
+      .select({ id: teamMembers.id })
+      .from(teamMembers)
+      .where(
+        and(
+          eq(teamMembers.teamId, input.teamId),
+          eq(teamMembers.role, 'owner')
+        )
+      )
+      .all()
+
+    if (owners.length <= 1) {
+      throw new Error(
+        isSelf
+          ? 'You are the sole owner of this team. Promote another owner or delete the team instead.'
+          : 'Cannot remove the sole owner of a team.'
+      )
+    }
+    if (!isSelf && actorMembership.role !== 'owner') {
+      throw new Error('FORBIDDEN: Only an owner can remove another owner.')
+    }
+  }
+
+  // Remove membership and unshare anything that user created in this team
+  // so every snapshot they created remains intact in their private space.
+  await db.batch([
+    db
+      .delete(teamMembers)
+      .where(
+        and(
+          eq(teamMembers.teamId, input.teamId),
+          eq(teamMembers.userId, input.targetUserId)
+        )
+      ),
+    db
+      .update(snapshots)
+      .set({ teamId: null })
+      .where(
+        and(
+          eq(snapshots.teamId, input.teamId),
+          eq(snapshots.ownerUserId, input.targetUserId)
+        )
+      ),
+  ])
+}
+
+export async function updateTeamMemberRole(
+  db: AppDb,
+  input: {
+    teamId: string
+    actorUserId: string
+    targetUserId: string
+    role: TeamRole
+  }
+): Promise<void> {
+  const actorMembership = await getTeamMembership(
+    db,
+    input.teamId,
+    input.actorUserId
+  )
+  if (!actorMembership || actorMembership.role !== 'owner') {
+    throw new Error('FORBIDDEN: Only team owners can change member roles.')
+  }
+
+  const targetMembership = await getTeamMembership(
+    db,
+    input.teamId,
+    input.targetUserId
+  )
+  if (!targetMembership) {
+    throw new Error('Member not found.')
+  }
+
+  if (targetMembership.role === 'owner' && input.role !== 'owner') {
+    const owners = await db
+      .select({ id: teamMembers.id })
+      .from(teamMembers)
+      .where(
+        and(
+          eq(teamMembers.teamId, input.teamId),
+          eq(teamMembers.role, 'owner')
+        )
+      )
+      .all()
+    if (owners.length <= 1) {
+      throw new Error('Cannot demote the sole owner of a team.')
+    }
+  }
+
+  await db
+    .update(teamMembers)
+    .set({ role: input.role })
+    .where(
+      and(
+        eq(teamMembers.teamId, input.teamId),
+        eq(teamMembers.userId, input.targetUserId)
+      )
+    )
+}
+
+// =========================================================
+// Scoped Snapshots & Resources
+// =========================================================
+
+export async function listAccessibleSnapshots(
+  db: AppDb,
+  userId: string
+): Promise<SnapshotSummary[]> {
+  const teamIds = await getUserTeamIds(db, userId)
+  const whereClause =
+    teamIds.length > 0
+      ? or(
+          eq(snapshots.ownerUserId, userId),
+          inArray(snapshots.teamId, teamIds)
+        )
+      : eq(snapshots.ownerUserId, userId)
+
+  const rows = await db
+    .select({
+      snapshot: snapshots,
+      ownerName: user.name,
+      teamName: teams.name,
+    })
+    .from(snapshots)
+    .innerJoin(user, eq(snapshots.ownerUserId, user.id))
+    .leftJoin(teams, eq(snapshots.teamId, teams.id))
+    .where(whereClause)
+    .orderBy(desc(snapshots.createdAt))
+    .all()
+
+  return rows.map((r) =>
+    mapSnapshotSummary(r.snapshot, {
+      viewerUserId: userId,
+      ownerName: r.ownerName,
+      teamName: r.teamName ?? null,
+    })
+  )
+}
+
+export async function getAccessibleSnapshot(
+  db: AppDb,
+  snapshotId: string,
+  userId: string
 ): Promise<SnapshotSummary | null> {
   const row = await db
-    .prepare('SELECT * FROM snapshots WHERE id = ?')
-    .bind(id)
-    .first<SnapshotRow>()
-  return row ? mapSnapshotRow(row) : null
+    .select({
+      snapshot: snapshots,
+      ownerName: user.name,
+      teamName: teams.name,
+    })
+    .from(snapshots)
+    .innerJoin(user, eq(snapshots.ownerUserId, user.id))
+    .leftJoin(teams, eq(snapshots.teamId, teams.id))
+    .where(eq(snapshots.id, snapshotId))
+    .get()
+
+  if (!row) return null
+
+  const teamIds = new Set(await getUserTeamIds(db, userId))
+  if (!canViewOrEditSnapshot(row.snapshot, userId, teamIds)) {
+    return null
+  }
+
+  return mapSnapshotSummary(row.snapshot, {
+    viewerUserId: userId,
+    ownerName: row.ownerName,
+    teamName: row.teamName ?? null,
+  })
 }
 
 export async function createSnapshot(
-  db: D1Database,
+  db: AppDb,
   input: {
     id: string
+    ownerUserId: string
+    teamId?: string | null
+    cloudProvider?: CloudProvider
     name: string
     source: SnapshotSource
     currencyCode: string
@@ -326,180 +1058,268 @@ export async function createSnapshot(
     notes?: string | null
   }
 ): Promise<SnapshotSummary> {
-  const createdAt = new Date().toISOString()
-  await db
-    .prepare(
-      `INSERT INTO snapshots (
-        id, name, source, currency_code, hours_per_month,
-        subscription_count, resource_count, priced_count, estimated_count,
-        unmapped_count, free_count, total_monthly_payg, total_monthly_ri1y,
-        total_monthly_ri3y, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, ?, ?)`
+  let verifiedTeamId: string | null = null
+  if (input.teamId) {
+    const membership = await getTeamMembership(
+      db,
+      input.teamId,
+      input.ownerUserId
     )
-    .bind(
-      input.id,
-      input.name,
-      input.source,
-      input.currencyCode,
-      input.hoursPerMonth,
-      input.subscriptionCount,
-      input.resourceCount,
-      input.notes ?? null,
-      createdAt
-    )
-    .run()
+    if (!membership) {
+      throw new Error('FORBIDDEN: You are not a member of the selected team.')
+    }
+    verifiedTeamId = input.teamId
+  }
 
-  const created = await getSnapshot(db, input.id)
+  const createdAt = new Date().toISOString()
+  await db.insert(snapshots).values({
+    id: input.id,
+    ownerUserId: input.ownerUserId,
+    teamId: verifiedTeamId,
+    cloudProvider: input.cloudProvider ?? 'azure',
+    name: input.name,
+    source: input.source,
+    currencyCode: input.currencyCode,
+    hoursPerMonth: input.hoursPerMonth,
+    subscriptionCount: input.subscriptionCount,
+    resourceCount: input.resourceCount,
+    pricedCount: 0,
+    estimatedCount: 0,
+    unmappedCount: 0,
+    freeCount: 0,
+    totalMonthlyPayg: 0,
+    totalMonthlyRi1y: 0,
+    totalMonthlyRi3y: 0,
+    notes: input.notes ?? null,
+    createdAt,
+  })
+
+  const created = await getAccessibleSnapshot(db, input.id, input.ownerUserId)
   if (!created) throw new Error('Failed to create snapshot')
   return created
 }
 
-export async function renameSnapshot(
-  db: D1Database,
-  id: string,
-  name: string,
-  notes?: string | null
-): Promise<void> {
+export async function setSnapshotSharing(
+  db: AppDb,
+  snapshotId: string,
+  ownerUserId: string,
+  teamId: string | null
+): Promise<SnapshotSummary> {
+  const existing = await db
+    .select()
+    .from(snapshots)
+    .where(eq(snapshots.id, snapshotId))
+    .get()
+  if (!existing) throw new Error('Snapshot not found')
+  if (!canManageSnapshot(existing, ownerUserId)) {
+    throw new Error('FORBIDDEN: Only the snapshot owner can change sharing settings.')
+  }
+
+  if (teamId !== null) {
+    const membership = await getTeamMembership(db, teamId, ownerUserId)
+    if (!membership) {
+      throw new Error('FORBIDDEN: You must belong to a team to share with it.')
+    }
+  }
+
   await db
-    .prepare('UPDATE snapshots SET name = ?, notes = ? WHERE id = ?')
-    .bind(name, notes ?? null, id)
-    .run()
+    .update(snapshots)
+    .set({ teamId })
+    .where(eq(snapshots.id, snapshotId))
+
+  const updated = await getAccessibleSnapshot(db, snapshotId, ownerUserId)
+  if (!updated) throw new Error('Snapshot not found')
+  return updated
 }
 
-export async function deleteSnapshot(db: D1Database, id: string): Promise<void> {
+export async function renameSnapshot(
+  db: AppDb,
+  snapshotId: string,
+  ownerUserId: string,
+  name: string,
+  notes?: string | null
+): Promise<SnapshotSummary> {
+  const existing = await db
+    .select()
+    .from(snapshots)
+    .where(eq(snapshots.id, snapshotId))
+    .get()
+  if (!existing) throw new Error('Snapshot not found')
+  if (!canManageSnapshot(existing, ownerUserId)) {
+    throw new Error('FORBIDDEN: Only the snapshot owner can rename this snapshot.')
+  }
+
   await db
-    .prepare('DELETE FROM snapshot_resources WHERE snapshot_id = ?')
-    .bind(id)
-    .run()
-  await db.prepare('DELETE FROM snapshots WHERE id = ?').bind(id).run()
+    .update(snapshots)
+    .set({ name, notes: notes ?? null })
+    .where(eq(snapshots.id, snapshotId))
+
+  const updated = await getAccessibleSnapshot(db, snapshotId, ownerUserId)
+  if (!updated) throw new Error('Snapshot not found')
+  return updated
+}
+
+export async function deleteSnapshot(
+  db: AppDb,
+  snapshotId: string,
+  ownerUserId: string
+): Promise<void> {
+  const existing = await db
+    .select()
+    .from(snapshots)
+    .where(eq(snapshots.id, snapshotId))
+    .get()
+  if (!existing) throw new Error('Snapshot not found')
+  if (!canManageSnapshot(existing, ownerUserId)) {
+    throw new Error('FORBIDDEN: Only the snapshot owner can delete this snapshot.')
+  }
+
+  await db.batch([
+    db
+      .delete(snapshotResources)
+      .where(eq(snapshotResources.snapshotId, snapshotId)),
+    db.delete(snapshots).where(eq(snapshots.id, snapshotId)),
+  ])
 }
 
 export async function insertSnapshotResources(
-  db: D1Database,
+  db: AppDb,
   snapshotId: string,
   resources: NormalizedAzureResource[]
 ): Promise<void> {
   if (resources.length === 0) return
 
-  const stmt = db.prepare(
-    `INSERT INTO snapshot_resources (
-      id, snapshot_id, arm_id, subscription_id, subscription_name,
-      resource_group, name, resource_type, service_category, location,
-      sku_name, sku_tier, kind, power_state, tags_json, properties_json,
-      pricing_status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
-  )
-
-  const CHUNK_SIZE = 40
+  // D1 limits bound parameters to 100 per SQL statement; batch single-row inserts.
+  const CHUNK_SIZE = 35
   for (let i = 0; i < resources.length; i += CHUNK_SIZE) {
     const chunk = resources.slice(i, i + CHUNK_SIZE)
-    const batch = chunk.map((r) =>
-      stmt.bind(
-        crypto.randomUUID(),
+    const statements = chunk.map((r) =>
+      db.insert(snapshotResources).values({
+        id: crypto.randomUUID(),
         snapshotId,
-        r.armId,
-        r.subscriptionId,
-        r.subscriptionName,
-        r.resourceGroup,
-        r.name,
-        r.resourceType,
-        r.serviceCategory,
-        r.location,
-        r.skuName,
-        r.skuTier,
-        r.kind,
-        r.powerState,
-        JSON.stringify(r.tags ?? {}),
-        JSON.stringify(r.properties ?? {})
-      )
+        armId: r.armId,
+        subscriptionId: r.subscriptionId,
+        subscriptionName: r.subscriptionName,
+        resourceGroup: r.resourceGroup,
+        name: r.name,
+        resourceType: r.resourceType,
+        serviceCategory: r.serviceCategory,
+        location: r.location,
+        skuName: r.skuName,
+        skuTier: r.skuTier,
+        kind: r.kind,
+        powerState: r.powerState,
+        tagsJson: JSON.stringify(r.tags ?? {}),
+        propertiesJson: JSON.stringify(r.properties ?? {}),
+        pricingStatus: 'pending',
+      })
     )
-    await db.batch(batch)
+    await db.batch(statements as [(typeof statements)[0], ...typeof statements])
   }
 }
 
 export async function listSnapshotResources(
-  db: D1Database,
+  db: AppDb,
   snapshotId: string
 ): Promise<SnapshotResource[]> {
-  const res = await db
-    .prepare(
-      'SELECT * FROM snapshot_resources WHERE snapshot_id = ? ORDER BY monthly_payg DESC, name ASC'
+  const rows = await db
+    .select()
+    .from(snapshotResources)
+    .where(eq(snapshotResources.snapshotId, snapshotId))
+    .orderBy(
+      desc(snapshotResources.monthlyPayg),
+      asc(snapshotResources.name)
     )
-    .bind(snapshotId)
-    .all<SnapshotResourceRow>()
-  return (res.results ?? []).map(mapResourceRow)
+    .all()
+  return rows.map(mapResourceRow)
 }
 
 export async function listPendingSnapshotResources(
-  db: D1Database,
+  db: AppDb,
   snapshotId: string,
   limit: number
 ): Promise<SnapshotResource[]> {
-  const res = await db
-    .prepare(
-      `SELECT * FROM snapshot_resources
-       WHERE snapshot_id = ? AND pricing_status = 'pending'
-       LIMIT ?`
+  const rows = await db
+    .select()
+    .from(snapshotResources)
+    .where(
+      and(
+        eq(snapshotResources.snapshotId, snapshotId),
+        eq(snapshotResources.pricingStatus, 'pending')
+      )
     )
-    .bind(snapshotId, limit)
-    .all<SnapshotResourceRow>()
-  return (res.results ?? []).map(mapResourceRow)
+    .limit(limit)
+    .all()
+  return rows.map(mapResourceRow)
 }
 
 export async function countPendingSnapshotResources(
-  db: D1Database,
+  db: AppDb,
   snapshotId: string
 ): Promise<number> {
   const row = await db
-    .prepare(
-      `SELECT COUNT(*) as cnt FROM snapshot_resources
-       WHERE snapshot_id = ? AND pricing_status = 'pending'`
+    .select({ cnt: sql<number>`count(*)` })
+    .from(snapshotResources)
+    .where(
+      and(
+        eq(snapshotResources.snapshotId, snapshotId),
+        eq(snapshotResources.pricingStatus, 'pending')
+      )
     )
-    .bind(snapshotId)
-    .first<{ cnt: number }>()
+    .get()
   return row?.cnt ?? 0
 }
 
 export async function getSnapshotResource(
-  db: D1Database,
+  db: AppDb,
   id: string
 ): Promise<SnapshotResource | null> {
   const row = await db
-    .prepare('SELECT * FROM snapshot_resources WHERE id = ?')
-    .bind(id)
-    .first<SnapshotResourceRow>()
+    .select()
+    .from(snapshotResources)
+    .where(eq(snapshotResources.id, id))
+    .get()
   return row ? mapResourceRow(row) : null
 }
 
 export async function getSnapshotResourcesByIds(
-  db: D1Database,
+  db: AppDb,
   snapshotId: string,
   ids: string[]
 ): Promise<SnapshotResource[]> {
   if (ids.length === 0) return []
-  const placeholders = ids.map(() => '?').join(',')
-  const res = await db
-    .prepare(
-      `SELECT * FROM snapshot_resources WHERE snapshot_id = ? AND id IN (${placeholders})`
-    )
-    .bind(snapshotId, ...ids)
-    .all<SnapshotResourceRow>()
-  return (res.results ?? []).map(mapResourceRow)
+  const results: SnapshotResource[] = []
+  const CHUNK_SIZE = 80
+  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + CHUNK_SIZE)
+    const rows = await db
+      .select()
+      .from(snapshotResources)
+      .where(
+        and(
+          eq(snapshotResources.snapshotId, snapshotId),
+          inArray(snapshotResources.id, chunk)
+        )
+      )
+      .all()
+    results.push(...rows.map(mapResourceRow))
+  }
+  return results
 }
 
 export async function updateResourceMonitorMetric(
-  db: D1Database,
+  db: AppDb,
   id: string,
   metric: { name: string; value: number; unit: string }
 ): Promise<void> {
   await db
-    .prepare(
-      `UPDATE snapshot_resources
-       SET monitor_metric_name = ?, monitor_metric_value = ?, monitor_metric_unit = ?
-       WHERE id = ?`
-    )
-    .bind(metric.name, metric.value, metric.unit, id)
-    .run()
+    .update(snapshotResources)
+    .set({
+      monitorMetricName: metric.name,
+      monitorMetricValue: metric.value,
+      monitorMetricUnit: metric.unit,
+    })
+    .where(eq(snapshotResources.id, id))
 }
 
 export interface ResourcePricingUpdate {
@@ -522,107 +1342,94 @@ export interface ResourcePricingUpdate {
 }
 
 export async function updateResourcePricingBatch(
-  db: D1Database,
+  db: AppDb,
   updates: ResourcePricingUpdate[]
 ): Promise<void> {
   if (updates.length === 0) return
-  const stmt = db.prepare(
-    `UPDATE snapshot_resources SET
-      pricing_status = ?,
-      pricing_basis = ?,
-      meter_name = ?,
-      product_name = ?,
-      unit_of_measure = ?,
-      quantity = ?,
-      unit_price_payg = ?,
-      monthly_payg = ?,
-      monthly_ri1y = ?,
-      monthly_ri3y = ?,
-      ri1y_eligible = ?,
-      ri3y_eligible = ?,
-      ri1y_type = ?,
-      ri3y_type = ?,
-      raw_retail_items_json = ?
-    WHERE id = ?`
-  )
-
-  const CHUNK_SIZE = 30
+  const CHUNK_SIZE = 25
   for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
     const chunk = updates.slice(i, i + CHUNK_SIZE)
-    await db.batch(
-      chunk.map((u) =>
-        stmt.bind(
-          u.pricingStatus,
-          u.pricingBasis,
-          u.meterName,
-          u.productName,
-          u.unitOfMeasure,
-          u.quantity,
-          u.unitPricePayg,
-          u.monthlyPayg,
-          u.monthlyRi1y,
-          u.monthlyRi3y,
-          u.ri1yEligible ? 1 : 0,
-          u.ri3yEligible ? 1 : 0,
-          u.ri1yType,
-          u.ri3yType,
-          JSON.stringify(u.rawRetailItems.slice(0, 12)),
-          u.id
-        )
-      )
+    const statements = chunk.map((u) =>
+      db
+        .update(snapshotResources)
+        .set({
+          pricingStatus: u.pricingStatus,
+          pricingBasis: u.pricingBasis,
+          meterName: u.meterName,
+          productName: u.productName,
+          unitOfMeasure: u.unitOfMeasure,
+          quantity: u.quantity,
+          unitPricePayg: u.unitPricePayg,
+          monthlyPayg: u.monthlyPayg,
+          monthlyRi1y: u.monthlyRi1y,
+          monthlyRi3y: u.monthlyRi3y,
+          ri1yEligible: u.ri1yEligible ? 1 : 0,
+          ri3yEligible: u.ri3yEligible ? 1 : 0,
+          ri1yType: u.ri1yType,
+          ri3yType: u.ri3yType,
+          rawRetailItemsJson: JSON.stringify(u.rawRetailItems.slice(0, 12)),
+        })
+        .where(eq(snapshotResources.id, u.id))
     )
+    await db.batch(statements as [(typeof statements)[0], ...typeof statements])
   }
 }
 
 export async function resetSnapshotResourcesPending(
-  db: D1Database,
+  db: AppDb,
   snapshotId: string,
-  opts?: { preserveOverrides?: boolean; currencyCode?: string; hoursPerMonth?: number }
+  userId: string,
+  opts?: {
+    preserveOverrides?: boolean
+    currencyCode?: string
+    hoursPerMonth?: number
+  }
 ): Promise<void> {
+  const snap = await getAccessibleSnapshot(db, snapshotId, userId)
+  if (!snap) {
+    throw new Error('Snapshot not found or access denied')
+  }
+
   if (opts?.preserveOverrides) {
     await db
-      .prepare(
-        `UPDATE snapshot_resources
-         SET pricing_status = 'pending'
-         WHERE snapshot_id = ? AND is_overridden = 0`
+      .update(snapshotResources)
+      .set({ pricingStatus: 'pending' })
+      .where(
+        and(
+          eq(snapshotResources.snapshotId, snapshotId),
+          eq(snapshotResources.isOverridden, 0)
+        )
       )
-      .bind(snapshotId)
-      .run()
   } else {
     await db
-      .prepare(
-        `UPDATE snapshot_resources
-         SET pricing_status = 'pending',
-             is_overridden = 0,
-             override_monthly_payg = NULL,
-             override_quantity = NULL,
-             override_notes = NULL
-         WHERE snapshot_id = ?`
-      )
-      .bind(snapshotId)
-      .run()
+      .update(snapshotResources)
+      .set({
+        pricingStatus: 'pending',
+        isOverridden: 0,
+        overrideMonthlyPayg: null,
+        overrideQuantity: null,
+        overrideNotes: null,
+        overrideUpdatedByName: null,
+      })
+      .where(eq(snapshotResources.snapshotId, snapshotId))
   }
 
   if (opts?.currencyCode || opts?.hoursPerMonth) {
-    const snap = await getSnapshot(db, snapshotId)
-    if (snap) {
-      await db
-        .prepare(
-          'UPDATE snapshots SET currency_code = ?, hours_per_month = ? WHERE id = ?'
-        )
-        .bind(
-          opts.currencyCode ?? snap.currencyCode,
-          opts.hoursPerMonth ?? snap.hoursPerMonth,
-          snapshotId
-        )
-        .run()
-    }
+    await db
+      .update(snapshots)
+      .set({
+        currencyCode: opts.currencyCode ?? snap.currencyCode,
+        hoursPerMonth: opts.hoursPerMonth ?? snap.hoursPerMonth,
+      })
+      .where(eq(snapshots.id, snapshotId))
   }
 }
 
 export async function applyResourceOverride(
-  db: D1Database,
+  db: AppDb,
   resourceId: string,
+  userId: string,
+  actorName: string,
   input: {
     overrideMonthlyPayg?: number | null
     overrideQuantity?: number | null
@@ -633,19 +1440,23 @@ export async function applyResourceOverride(
   const existing = await getSnapshotResource(db, resourceId)
   if (!existing) return null
 
+  const snap = await getAccessibleSnapshot(db, existing.snapshotId, userId)
+  if (!snap) {
+    throw new Error('FORBIDDEN: You do not have access to this snapshot.')
+  }
+
   if (input.clearOverride) {
     await db
-      .prepare(
-        `UPDATE snapshot_resources
-         SET is_overridden = 0,
-             override_monthly_payg = NULL,
-             override_quantity = NULL,
-             override_notes = NULL,
-             pricing_status = 'pending'
-         WHERE id = ?`
-      )
-      .bind(resourceId)
-      .run()
+      .update(snapshotResources)
+      .set({
+        isOverridden: 0,
+        overrideMonthlyPayg: null,
+        overrideQuantity: null,
+        overrideNotes: null,
+        overrideUpdatedByName: null,
+        pricingStatus: 'pending',
+      })
+      .where(eq(snapshotResources.id, resourceId))
     return getSnapshotResource(db, resourceId)
   }
 
@@ -688,154 +1499,116 @@ export async function applyResourceOverride(
   }
 
   await db
-    .prepare(
-      `UPDATE snapshot_resources SET
-        pricing_status = 'manual_override',
-        pricing_basis = ?,
-        quantity = ?,
-        monthly_payg = ?,
-        monthly_ri1y = ?,
-        monthly_ri3y = ?,
-        is_overridden = 1,
-        override_monthly_payg = ?,
-        override_quantity = ?,
-        override_notes = ?
-      WHERE id = ?`
-    )
-    .bind(
-      nextBasis,
-      nextQuantity,
-      nextMonthlyPayg,
-      nextMonthlyRi1y,
-      nextMonthlyRi3y,
-      input.overrideMonthlyPayg ?? null,
-      input.overrideQuantity ?? null,
-      input.overrideNotes ?? null,
-      resourceId
-    )
-    .run()
+    .update(snapshotResources)
+    .set({
+      pricingStatus: 'manual_override',
+      pricingBasis: nextBasis,
+      quantity: nextQuantity,
+      monthlyPayg: nextMonthlyPayg,
+      monthlyRi1y: nextMonthlyRi1y,
+      monthlyRi3y: nextMonthlyRi3y,
+      isOverridden: 1,
+      overrideMonthlyPayg: input.overrideMonthlyPayg ?? null,
+      overrideQuantity: input.overrideQuantity ?? null,
+      overrideNotes: input.overrideNotes ?? null,
+      overrideUpdatedByName: actorName,
+    })
+    .where(eq(snapshotResources.id, resourceId))
 
-  await recomputeSnapshotTotals(db, existing.snapshotId)
+  await recomputeSnapshotTotals(db, existing.snapshotId, userId)
   return getSnapshotResource(db, resourceId)
 }
 
 export async function recomputeSnapshotTotals(
-  db: D1Database,
-  snapshotId: string
+  db: AppDb,
+  snapshotId: string,
+  userId: string
 ): Promise<SnapshotSummary | null> {
   const agg = await db
-    .prepare(
-      `SELECT
-        COUNT(*) as resource_count,
-        COUNT(DISTINCT subscription_id) as subscription_count,
-        SUM(CASE WHEN pricing_status IN ('exact', 'manual_override') THEN 1 ELSE 0 END) as priced_count,
-        SUM(CASE WHEN pricing_status IN ('monitor_estimated', 'assumption_estimated') THEN 1 ELSE 0 END) as estimated_count,
-        SUM(CASE WHEN pricing_status = 'unmapped' THEN 1 ELSE 0 END) as unmapped_count,
-        SUM(CASE WHEN pricing_status = 'free' THEN 1 ELSE 0 END) as free_count,
-        COALESCE(SUM(monthly_payg), 0) as total_monthly_payg,
-        COALESCE(SUM(monthly_ri1y), 0) as total_monthly_ri1y,
-        COALESCE(SUM(monthly_ri3y), 0) as total_monthly_ri3y
-      FROM snapshot_resources
-      WHERE snapshot_id = ?`
-    )
-    .bind(snapshotId)
-    .first<{
-      resource_count: number
-      subscription_count: number
-      priced_count: number
-      estimated_count: number
-      unmapped_count: number
-      free_count: number
-      total_monthly_payg: number
-      total_monthly_ri1y: number
-      total_monthly_ri3y: number
-    }>()
+    .select({
+      resourceCount: sql<number>`count(*)`,
+      subscriptionCount: sql<number>`count(distinct ${snapshotResources.subscriptionId})`,
+      pricedCount: sql<number>`sum(case when ${snapshotResources.pricingStatus} in ('exact', 'manual_override') then 1 else 0 end)`,
+      estimatedCount: sql<number>`sum(case when ${snapshotResources.pricingStatus} in ('monitor_estimated', 'assumption_estimated') then 1 else 0 end)`,
+      unmappedCount: sql<number>`sum(case when ${snapshotResources.pricingStatus} = 'unmapped' then 1 else 0 end)`,
+      freeCount: sql<number>`sum(case when ${snapshotResources.pricingStatus} = 'free' then 1 else 0 end)`,
+      totalMonthlyPayg: sql<number>`coalesce(sum(${snapshotResources.monthlyPayg}), 0)`,
+      totalMonthlyRi1y: sql<number>`coalesce(sum(${snapshotResources.monthlyRi1y}), 0)`,
+      totalMonthlyRi3y: sql<number>`coalesce(sum(${snapshotResources.monthlyRi3y}), 0)`,
+    })
+    .from(snapshotResources)
+    .where(eq(snapshotResources.snapshotId, snapshotId))
+    .get()
 
   if (!agg) return null
 
   await db
-    .prepare(
-      `UPDATE snapshots SET
-        subscription_count = ?,
-        resource_count = ?,
-        priced_count = ?,
-        estimated_count = ?,
-        unmapped_count = ?,
-        free_count = ?,
-        total_monthly_payg = ?,
-        total_monthly_ri1y = ?,
-        total_monthly_ri3y = ?
-      WHERE id = ?`
-    )
-    .bind(
-      agg.subscription_count ?? 0,
-      agg.resource_count ?? 0,
-      agg.priced_count ?? 0,
-      agg.estimated_count ?? 0,
-      agg.unmapped_count ?? 0,
-      agg.free_count ?? 0,
-      Number((agg.total_monthly_payg ?? 0).toFixed(2)),
-      Number((agg.total_monthly_ri1y ?? 0).toFixed(2)),
-      Number((agg.total_monthly_ri3y ?? 0).toFixed(2)),
-      snapshotId
-    )
-    .run()
+    .update(snapshots)
+    .set({
+      subscriptionCount: agg.subscriptionCount ?? 0,
+      resourceCount: agg.resourceCount ?? 0,
+      pricedCount: agg.pricedCount ?? 0,
+      estimatedCount: agg.estimatedCount ?? 0,
+      unmappedCount: agg.unmappedCount ?? 0,
+      freeCount: agg.freeCount ?? 0,
+      totalMonthlyPayg: Number((agg.totalMonthlyPayg ?? 0).toFixed(2)),
+      totalMonthlyRi1y: Number((agg.totalMonthlyRi1y ?? 0).toFixed(2)),
+      totalMonthlyRi3y: Number((agg.totalMonthlyRi3y ?? 0).toFixed(2)),
+    })
+    .where(eq(snapshots.id, snapshotId))
 
-  return getSnapshot(db, snapshotId)
+  return getAccessibleSnapshot(db, snapshotId, userId)
 }
 
+// =========================================================
+// Shared Public Retail Price Cache
+// =========================================================
+
 export async function getCachedPrices(
-  db: D1Database,
+  db: AppDb,
   cacheKey: string,
   maxAgeMs = 24 * 60 * 60 * 1000
 ): Promise<RetailPriceItem[] | null> {
   const row = await db
-    .prepare('SELECT items_json, fetched_at FROM price_cache WHERE cache_key = ?')
-    .bind(cacheKey)
-    .first<{ items_json: string; fetched_at: string }>()
+    .select({
+      itemsJson: priceCache.itemsJson,
+      fetchedAt: priceCache.fetchedAt,
+    })
+    .from(priceCache)
+    .where(eq(priceCache.cacheKey, cacheKey))
+    .get()
+
   if (!row) return null
 
-  const fetchedMs = Date.parse(row.fetched_at)
+  const fetchedMs = Date.parse(row.fetchedAt)
   if (!Number.isFinite(fetchedMs) || Date.now() - fetchedMs > maxAgeMs) {
     return null
   }
-  return safeJsonParse<RetailPriceItem[]>(row.items_json, [])
+  return safeJsonParse<RetailPriceItem[]>(row.itemsJson, [])
 }
 
 export async function setCachedPrices(
-  db: D1Database,
+  db: AppDb,
   cacheKey: string,
   currencyCode: string,
   items: RetailPriceItem[]
 ): Promise<void> {
-  const now = new Date().toISOString()
+  const fetchedAt = new Date().toISOString()
+  const itemsJson = JSON.stringify(items)
   await db
-    .prepare(
-      `INSERT INTO price_cache (cache_key, currency_code, items_json, fetched_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(cache_key) DO UPDATE SET
-         currency_code = excluded.currency_code,
-         items_json = excluded.items_json,
-         fetched_at = excluded.fetched_at`
-    )
-    .bind(cacheKey, currencyCode, JSON.stringify(items), now)
-    .run()
-}
-
-export async function getPriceCacheStats(
-  db: D1Database
-): Promise<{ count: number; latestFetchedAt: string | null }> {
-  const row = await db
-    .prepare(
-      'SELECT COUNT(*) as cnt, MAX(fetched_at) as latest FROM price_cache'
-    )
-    .first<{ cnt: number; latest: string | null }>()
-  return {
-    count: row?.cnt ?? 0,
-    latestFetchedAt: row?.latest ?? null,
-  }
-}
-
-export async function clearPriceCache(db: D1Database): Promise<void> {
-  await db.prepare('DELETE FROM price_cache').run()
+    .insert(priceCache)
+    .values({
+      cacheKey,
+      currencyCode,
+      itemsJson,
+      fetchedAt,
+    })
+    .onConflictDoUpdate({
+      target: priceCache.cacheKey,
+      set: {
+        currencyCode,
+        itemsJson,
+        fetchedAt,
+      },
+    })
 }

@@ -9,15 +9,22 @@ import {
   Cloud,
   Database,
   Loader2,
+  Lock,
   RefreshCw,
+  Share2,
   Sparkles,
   TrendingDown,
   UploadCloud,
+  Users,
 } from 'lucide-react'
-import { computeReportData } from '@/lib/export/aggregations'
+import {
+  computeReportData,
+  resolveReportBranding,
+} from '@/lib/export/aggregations'
 import {
   formatCurrency,
   formatPercent,
+  type BrandingPreset,
   type GroupBreakdown,
 } from '@/lib/types'
 import {
@@ -26,6 +33,7 @@ import {
   listSnapshotsFn,
   priceSnapshotBatchFn,
   resetSnapshotPricingFn,
+  shareSnapshotFn,
 } from '@/server/fns/snapshots'
 import { ExportToolbar } from '@/components/ExportToolbar'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -105,8 +113,38 @@ function DashboardPage() {
     queryFn: () => listSnapshotsFn(),
   })
 
-  const snapshots = snapshotsQuery.data?.snapshots ?? []
-  const activeSnapshotId = snapshotId || snapshots[0]?.id
+  const [scopeFilter, setScopeFilter] = useState<string>('all')
+  const [brandingPreset, setBrandingPreset] = useState<BrandingPreset>('generic')
+
+  const allSnapshots = snapshotsQuery.data?.snapshots ?? []
+  const teams = snapshotsQuery.data?.teams ?? []
+  const snapshots = useMemo(() => {
+    if (scopeFilter === 'all') return allSnapshots
+    if (scopeFilter === 'private') {
+      return allSnapshots.filter((s) => !s.teamId)
+    }
+    return allSnapshots.filter((s) => s.teamId === scopeFilter)
+  }, [allSnapshots, scopeFilter])
+
+  const activeSnapshotId =
+    (snapshotId && allSnapshots.some((s) => s.id === snapshotId)
+      ? snapshotId
+      : undefined) ||
+    snapshots[0]?.id ||
+    allSnapshots[0]?.id
+
+  const shareMutation = useMutation({
+    mutationFn: (payload: { snapshotId: string; teamId: string | null }) =>
+      shareSnapshotFn({ data: payload }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['snapshots'] })
+      if (activeSnapshotId) {
+        await queryClient.invalidateQueries({
+          queryKey: ['snapshot-detail', activeSnapshotId],
+        })
+      }
+    },
+  })
 
   const detailQuery = useQuery({
     queryKey: ['snapshot-detail', activeSnapshotId],
@@ -166,12 +204,15 @@ function DashboardPage() {
 
   const reportData = useMemo(() => {
     if (!detailQuery.data) return null
-    return computeReportData(
-      detailQuery.data.snapshot,
-      detailQuery.data.resources,
-      detailQuery.data.settings
-    )
-  }, [detailQuery.data])
+    const { snapshot, resources, settings, teamBranding } = detailQuery.data
+    const branding = resolveReportBranding({
+      preset: brandingPreset,
+      snapshotName: snapshot.name,
+      settings,
+      teamBranding,
+    })
+    return computeReportData(snapshot, resources, branding)
+  }, [detailQuery.data, brandingPreset])
 
   if (snapshotsQuery.isLoading) {
     return (
@@ -182,7 +223,7 @@ function DashboardPage() {
     )
   }
 
-  if (snapshots.length === 0) {
+  if (allSnapshots.length === 0) {
     return (
       <div className="mx-auto max-w-4xl py-8">
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
@@ -192,12 +233,12 @@ function DashboardPage() {
             </div>
             <div>
               <h1 className="text-2xl font-bold text-slate-900">
-                Azure List-Price Assessment Workspace
+                PocketCloud Assessment Workspace
               </h1>
               <p className="text-sm text-slate-500">
-                Capture your customer&apos;s deployed Azure estate, apply live
-                Microsoft Retail Prices, and deliver executive PDF &amp; Excel
-                reports in minutes.
+                Capture your cloud estate, apply live public retail pricing,
+                collaborate with a team if you choose, and export generic or
+                branded PDF &amp; Excel reports.
               </p>
             </div>
           </div>
@@ -278,6 +319,13 @@ function DashboardPage() {
   }
 
   const snap = detailQuery.data?.snapshot
+  const personalSettings = detailQuery.data?.settings
+  const teamBranding = detailQuery.data?.teamBranding
+  const hasPersonalBranding = Boolean(
+    personalSettings?.customerName?.trim() ||
+      personalSettings?.preparedBy?.trim() ||
+      personalSettings?.logoDataUrl
+  )
   const currency = snap?.currencyCode || 'USD'
   const needsAttentionCount =
     (reportData?.coverage.unmapped ?? 0) +
@@ -293,19 +341,50 @@ function DashboardPage() {
               Executive Cost Dashboard
             </h1>
             {snap ? (
-              <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                {snap.currencyCode} • {snap.hoursPerMonth} hrs/mo
-              </span>
+              <>
+                <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                  {snap.currencyCode} • {snap.hoursPerMonth} hrs/mo
+                </span>
+                {snap.teamId ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-700">
+                    <Users className="h-3 w-3" />
+                    Shared: {snap.teamName}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                    <Lock className="h-3 w-3" />
+                    Private
+                  </span>
+                )}
+              </>
             ) : null}
           </div>
           <p className="mt-1 text-sm text-slate-500">
-            {detailQuery.data?.settings.customerName || 'Customer Organization'}{' '}
-            — Official Azure Retail List Price baseline &amp; commitment
-            modeling
+            {snap && !snap.isOwner
+              ? `Shared by ${snap.ownerName} • `
+              : ''}
+            Public Retail List Price baseline &amp; commitment modeling
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {teams.length > 0 ? (
+            <select
+              value={scopeFilter}
+              onChange={(e) => setScopeFilter(e.target.value)}
+              aria-label="Workspace filter"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 shadow-xs focus:border-sky-500 focus:outline-none"
+            >
+              <option value="all">All Accessible</option>
+              <option value="private">My Private</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Team: {t.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
+
           <select
             value={activeSnapshotId || ''}
             onChange={(e) =>
@@ -313,12 +392,37 @@ function DashboardPage() {
             }
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 shadow-xs focus:border-sky-500 focus:outline-none"
           >
-            {snapshots.map((s) => (
+            {(snapshots.length > 0 ? snapshots : allSnapshots).map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name} ({s.resourceCount} resources)
               </option>
             ))}
           </select>
+
+          {snap?.isOwner && teams.length > 0 ? (
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 shadow-xs">
+              <Share2 className="h-3.5 w-3.5 text-slate-400" />
+              <select
+                value={snap.teamId ?? ''}
+                disabled={shareMutation.isPending}
+                onChange={(e) =>
+                  shareMutation.mutate({
+                    snapshotId: snap.id,
+                    teamId: e.target.value || null,
+                  })
+                }
+                aria-label="Share snapshot with team"
+                className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+              >
+                <option value="">Private</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Share: {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
 
           <button
             type="button"
@@ -341,6 +445,10 @@ function DashboardPage() {
           <ExportToolbar
             reportData={reportData}
             disabled={detailQuery.isLoading}
+            brandingPreset={brandingPreset}
+            onBrandingPresetChange={setBrandingPreset}
+            hasPersonalBranding={hasPersonalBranding}
+            teamBrandingLabel={teamBranding?.teamName ?? null}
           />
         </div>
       </div>

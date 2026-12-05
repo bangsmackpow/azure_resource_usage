@@ -44,6 +44,7 @@ function makeBaseResource(
     overrideMonthlyPayg: null,
     overrideQuantity: null,
     overrideNotes: null,
+    overrideUpdatedByName: null,
     rawRetailItems: [],
     ...overrides,
   }

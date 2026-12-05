@@ -16,8 +16,15 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react'
-import { computeReportData } from '@/lib/export/aggregations'
-import { formatCurrency, type SnapshotResource } from '@/lib/types'
+import {
+  computeReportData,
+  resolveReportBranding,
+} from '@/lib/export/aggregations'
+import {
+  formatCurrency,
+  type BrandingPreset,
+  type SnapshotResource,
+} from '@/lib/types'
 import {
   getSnapshotDetailFn,
   listSnapshotsFn,
@@ -52,6 +59,7 @@ function InventoryPage() {
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [rgFilter, setRgFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState(search.status ?? 'all')
+  const [brandingPreset, setBrandingPreset] = useState<BrandingPreset>('generic')
   const [selectedResource, setSelectedResource] =
     useState<SnapshotResource | null>(null)
 
@@ -139,12 +147,23 @@ function InventoryPage() {
 
   const reportData = useMemo(() => {
     if (!detailQuery.data) return null
-    return computeReportData(
-      detailQuery.data.snapshot,
-      detailQuery.data.resources,
-      detailQuery.data.settings
-    )
-  }, [detailQuery.data])
+    const { snapshot, resources, settings, teamBranding } = detailQuery.data
+    const branding = resolveReportBranding({
+      preset: brandingPreset,
+      snapshotName: snapshot.name,
+      settings,
+      teamBranding,
+    })
+    return computeReportData(snapshot, resources, branding)
+  }, [detailQuery.data, brandingPreset])
+
+  const personalSettings = detailQuery.data?.settings
+  const hasPersonalBranding = Boolean(
+    personalSettings?.customerName?.trim() ||
+      personalSettings?.preparedBy?.trim() ||
+      personalSettings?.logoDataUrl
+  )
+  const teamBrandingLabel = detailQuery.data?.teamBranding?.teamName ?? null
 
   const columns = useMemo(
     () => [
@@ -261,7 +280,13 @@ function InventoryPage() {
               ))}
             </select>
           ) : null}
-          <ExportToolbar reportData={reportData} />
+          <ExportToolbar
+            reportData={reportData}
+            brandingPreset={brandingPreset}
+            onBrandingPresetChange={setBrandingPreset}
+            hasPersonalBranding={hasPersonalBranding}
+            teamBrandingLabel={teamBrandingLabel}
+          />
         </div>
       </div>
 

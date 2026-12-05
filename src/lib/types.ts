@@ -13,6 +13,8 @@ export const SUPPORTED_CURRENCIES = [
 
 export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number]
 
+export type CloudProvider = 'azure'
+
 export type SnapshotSource = 'azure_live' | 'upload_json' | 'upload_csv' | 'sample'
 
 export type PricingStatus =
@@ -38,8 +40,13 @@ export type ServiceCategory =
 
 export type CommitmentType = 'Reservation' | 'SavingsPlan' | null
 
+export type TeamRole = 'owner' | 'admin' | 'member'
+export type TeamInviteRole = 'admin' | 'member'
+export type TeamInvitationStatus = 'pending' | 'accepted' | 'declined' | 'revoked'
+export type BrandingPreset = 'generic' | 'personal' | 'team'
+
 export interface AppSettings {
-  id: string
+  userId: string
   customerName: string
   preparedBy: string
   currencyCode: string
@@ -52,8 +59,62 @@ export interface AppSettings {
   updatedAt: string
 }
 
+export interface TeamBranding {
+  teamId: string
+  teamName: string
+  customerName: string | null
+  preparedBy: string | null
+  logoDataUrl: string | null
+}
+
+export interface TeamMemberInfo {
+  id: string
+  teamId: string
+  userId: string
+  name: string
+  email: string
+  image: string | null
+  role: TeamRole
+  joinedAt: string
+}
+
+export interface TeamInvitationInfo {
+  id: string
+  teamId: string
+  teamName: string
+  email: string
+  role: TeamInviteRole
+  invitedByUserId: string
+  invitedByName: string
+  token: string
+  status: TeamInvitationStatus
+  expiresAt: string
+  createdAt: string
+}
+
+export interface TeamSummary {
+  id: string
+  name: string
+  slug: string
+  role: TeamRole
+  memberCount: number
+  brandCustomerName: string | null
+  brandPreparedBy: string | null
+  brandLogoDataUrl: string | null
+  members: TeamMemberInfo[]
+  pendingInvitations: TeamInvitationInfo[]
+  createdAt: string
+  updatedAt: string
+}
+
 export interface SnapshotSummary {
   id: string
+  ownerUserId: string
+  ownerName: string
+  teamId: string | null
+  teamName: string | null
+  isOwner: boolean
+  cloudProvider: CloudProvider
   name: string
   source: SnapshotSource
   currencyCode: string
@@ -179,6 +240,7 @@ export interface SnapshotResource {
   overrideMonthlyPayg: number | null
   overrideQuantity: number | null
   overrideNotes: string | null
+  overrideUpdatedByName: string | null
   rawRetailItems: RetailPriceItem[]
 }
 
@@ -186,6 +248,14 @@ export interface ReportBranding {
   customerName: string
   preparedBy: string
   logoDataUrl: string | null
+}
+
+export function buildGenericBranding(snapshotName?: string): ReportBranding {
+  return {
+    customerName: snapshotName?.trim() || 'Cloud Infrastructure Assessment',
+    preparedBy: 'PocketCloud · Built by Vets',
+    logoDataUrl: null,
+  }
 }
 
 export interface GroupBreakdown {

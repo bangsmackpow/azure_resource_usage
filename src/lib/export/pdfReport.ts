@@ -147,11 +147,11 @@ export function generatePdfReportBlob(report: ReportData): Blob {
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(9.5)
   doc.setTextColor(125, 211, 252)
-  doc.text('AZURE PUBLIC RETAIL LIST-PRICE ASSESSMENT', 14, 18)
+  doc.text('POCKETCLOUD · PUBLIC RETAIL LIST-PRICE ASSESSMENT', 14, 18)
 
   doc.setFontSize(21)
   doc.setTextColor(...COLORS.white)
-  doc.text('Azure Infrastructure Cost Report', 14, 30)
+  doc.text('Cloud Infrastructure Cost Report', 14, 30)
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(10.5)
@@ -482,7 +482,7 @@ export function generatePdfReportBlob(report: ReportData): Blob {
     doc.setFontSize(8)
     doc.setTextColor(...COLORS.muted)
     doc.text(
-      `${report.branding.customerName} — Azure List-Price Assessment (${report.snapshot.name})`,
+      `${report.branding.customerName} — PocketCloud Cost Assessment (${report.snapshot.name})`,
       14,
       11
     )
@@ -492,7 +492,11 @@ export function generatePdfReportBlob(report: ReportData): Blob {
     doc.line(14, 13.5, pageW - 14, 13.5)
     doc.line(14, pageH - 12, pageW - 14, pageH - 12)
 
-    doc.text(`Prepared by ${report.branding.preparedBy}`, 14, pageH - 7)
+    doc.text(
+      `Prepared by ${report.branding.preparedBy}  •  Generated with PocketCloud`,
+      14,
+      pageH - 7
+    )
     doc.text(`Page ${p} of ${totalPages}`, pageW - 14, pageH - 7, {
       align: 'right',
     })

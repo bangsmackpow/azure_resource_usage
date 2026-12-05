@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "azure-usage-estimate",
+  "name": "pocketcloud",
   "compatibility_date": "2025-09-02",
   "compatibility_flags": ["nodejs_compat"],
   "main": "@tanstack/react-start/server-entry",
@@ -12,8 +12,15 @@
       "migrations_dir": "migrations"
     }
   ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
   "vars": {
-    "APP_NAME": "Azure Cost Estimator",
-    "DEFAULT_CURRENCY": "USD"
+    "APP_NAME": "PocketCloud",
+    "DEFAULT_CURRENCY": "USD",
+    "BETTER_AUTH_URL": "https://pocketcloud.builtbyvets.app",
+    "EMAIL_FROM": "PocketCloud <noreply@pocketcloud.builtbyvets.app>"
   }
 }

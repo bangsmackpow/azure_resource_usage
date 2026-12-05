@@ -1,7 +1,11 @@
-APP_PASSWORD=changeme-dev
-SESSION_SECRET=dev-session-secret-change-in-production-32chars-min
-# Optional preconfigured Azure Service Principal (can also be configured in Settings UI)
-# AZURE_TENANT_ID=
-# AZURE_CLIENT_ID=
-# AZURE_CLIENT_SECRET=
-# AZURE_SUBSCRIPTION_IDS=
+BETTER_AUTH_SECRET=dev-better-auth-secret-change-in-production-32chars-min
+BETTER_AUTH_URL=http://localhost:5173
+DATA_ENCRYPTION_KEY=dev-data-encryption-key-change-in-production-32chars
+EMAIL_FROM=PocketCloud <noreply@pocketcloud.builtbyvets.app>
+
+# Optional OAuth Providers (uncomment and configure to show on Sign-In page)
+# GOOGLE_CLIENT_ID=
+# GOOGLE_CLIENT_SECRET=
+# MICROSOFT_CLIENT_ID=
+# MICROSOFT_CLIENT_SECRET=
+# MICROSOFT_TENANT_ID=common

@@ -9,6 +9,12 @@ import type { SnapshotResource, SnapshotSummary } from '@/lib/types'
 function buildFixtureReport() {
   const snapshot: SnapshotSummary = {
     id: 'snap-test-1',
+    ownerUserId: 'user-1',
+    ownerName: 'Alex Rivera',
+    teamId: null,
+    teamName: null,
+    isOwner: true,
+    cloudProvider: 'azure',
     name: 'Q4 Baseline',
     source: 'sample',
     currencyCode: 'USD',
@@ -65,6 +71,7 @@ function buildFixtureReport() {
       overrideMonthlyPayg: null,
       overrideQuantity: null,
       overrideNotes: null,
+      overrideUpdatedByName: null,
       rawRetailItems: [],
     },
     {
@@ -105,6 +112,7 @@ function buildFixtureReport() {
       overrideMonthlyPayg: null,
       overrideQuantity: null,
       overrideNotes: null,
+      overrideUpdatedByName: null,
       rawRetailItems: [],
     },
     {
@@ -145,6 +153,7 @@ function buildFixtureReport() {
       overrideMonthlyPayg: null,
       overrideQuantity: null,
       overrideNotes: null,
+      overrideUpdatedByName: null,
       rawRetailItems: [],
     },
   ]

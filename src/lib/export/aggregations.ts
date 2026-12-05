@@ -1,10 +1,14 @@
-import type {
-  AppSettings,
-  GroupBreakdown,
-  PricingCoverageStats,
-  ReportData,
-  SnapshotResource,
-  SnapshotSummary,
+import {
+  buildGenericBranding,
+  type AppSettings,
+  type BrandingPreset,
+  type GroupBreakdown,
+  type PricingCoverageStats,
+  type ReportBranding,
+  type ReportData,
+  type SnapshotResource,
+  type SnapshotSummary,
+  type TeamBranding,
 } from '@/lib/types'
 
 function round2(n: number): number {
@@ -62,10 +66,40 @@ function buildBreakdown(
     .sort((a, b) => b.monthlyPayg - a.monthlyPayg)
 }
 
+export function resolveReportBranding(opts: {
+  preset: BrandingPreset
+  snapshotName?: string
+  settings?: Pick<AppSettings, 'customerName' | 'preparedBy' | 'logoDataUrl'> | null
+  teamBranding?: TeamBranding | null
+}): ReportBranding {
+  const generic = buildGenericBranding(opts.snapshotName)
+  if (opts.preset === 'team' && opts.teamBranding) {
+    return {
+      customerName:
+        opts.teamBranding.customerName?.trim() ||
+        opts.teamBranding.teamName ||
+        generic.customerName,
+      preparedBy:
+        opts.teamBranding.preparedBy?.trim() ||
+        `${opts.teamBranding.teamName} · PocketCloud`,
+      logoDataUrl: opts.teamBranding.logoDataUrl ?? null,
+    }
+  }
+  if (opts.preset === 'personal' && opts.settings) {
+    return {
+      customerName:
+        opts.settings.customerName?.trim() || generic.customerName,
+      preparedBy: opts.settings.preparedBy?.trim() || generic.preparedBy,
+      logoDataUrl: opts.settings.logoDataUrl ?? null,
+    }
+  }
+  return generic
+}
+
 export function computeReportData(
   snapshot: SnapshotSummary,
   resources: SnapshotResource[],
-  settings: Pick<AppSettings, 'customerName' | 'preparedBy' | 'logoDataUrl'>
+  branding: ReportBranding
 ): ReportData {
   let monthlyPayg = 0
   let monthlyRi1y = 0
@@ -166,9 +200,9 @@ export function computeReportData(
   return {
     snapshot,
     branding: {
-      customerName: settings.customerName,
-      preparedBy: settings.preparedBy,
-      logoDataUrl: settings.logoDataUrl,
+      customerName: branding.customerName,
+      preparedBy: branding.preparedBy,
+      logoDataUrl: branding.logoDataUrl,
     },
     generatedAt: new Date().toISOString(),
     totals: {
@@ -212,5 +246,5 @@ export function sanitizeFilename(name: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 60) || 'azure-report'
+    .slice(0, 60) || 'pocketcloud-report'
 }

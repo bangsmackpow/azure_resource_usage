@@ -1,13 +1,15 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import {
   ExternalLink,
   Loader2,
+  Lock,
   Pencil,
   RefreshCw,
   Trash2,
   UploadCloud,
+  Users,
 } from 'lucide-react'
 import { formatCurrency } from '@/lib/types'
 import {
@@ -16,6 +18,7 @@ import {
   priceSnapshotBatchFn,
   renameSnapshotFn,
   resetSnapshotPricingFn,
+  shareSnapshotFn,
 } from '@/server/fns/snapshots'
 
 export const Route = createFileRoute('/snapshots')({
@@ -29,6 +32,7 @@ function SnapshotsPage() {
   const [repriceStatus, setRepriceStatus] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
+  const [scopeFilter, setScopeFilter] = useState('all')
 
   const snapshotsQuery = useQuery({
     queryKey: ['snapshots'],
@@ -48,6 +52,12 @@ function SnapshotsPage() {
       setEditingId(null)
       queryClient.invalidateQueries({ queryKey: ['snapshots'] })
     },
+  })
+
+  const shareMutation = useMutation({
+    mutationFn: (payload: { snapshotId: string; teamId: string | null }) =>
+      shareSnapshotFn({ data: payload }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['snapshots'] }),
   })
 
   const handleReprice = async (snapshotId: string) => {
@@ -76,27 +86,51 @@ function SnapshotsPage() {
     }
   }
 
-  const snapshots = snapshotsQuery.data?.snapshots ?? []
+  const allSnapshots = snapshotsQuery.data?.snapshots ?? []
+  const teams = snapshotsQuery.data?.teams ?? []
+
+  const snapshots = useMemo(() => {
+    if (scopeFilter === 'all') return allSnapshots
+    if (scopeFilter === 'private') return allSnapshots.filter((s) => !s.teamId)
+    return allSnapshots.filter((s) => s.teamId === scopeFilter)
+  }, [allSnapshots, scopeFilter])
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             Snapshot History
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Point-in-time captures of the customer&apos;s Azure estate stored in
-            Cloudflare D1.
+            Your private point-in-time cloud captures and reports shared with
+            your teams.
           </p>
         </div>
-        <Link
-          to="/import"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700"
-        >
-          <UploadCloud className="h-4 w-4" />
-          New Capture
-        </Link>
+        <div className="flex items-center gap-3">
+          {teams.length > 0 ? (
+            <select
+              value={scopeFilter}
+              onChange={(e) => setScopeFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+            >
+              <option value="all">All Accessible</option>
+              <option value="private">My Private</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Team: {t.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <Link
+            to="/import"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700"
+          >
+            <UploadCloud className="h-4 w-4" />
+            New Capture
+          </Link>
+        </div>
       </div>
 
       {repricingId ? (
@@ -114,7 +148,8 @@ function SnapshotsPage() {
           </div>
         ) : snapshots.length === 0 ? (
           <div className="p-12 text-center text-sm text-slate-500">
-            No snapshots captured yet. Click &ldquo;New Capture&rdquo; to begin.
+            No snapshots found in this view. Click &ldquo;New Capture&rdquo; to
+            begin.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -122,6 +157,7 @@ function SnapshotsPage() {
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-5 py-3">Snapshot Name</th>
+                  <th className="px-4 py-3">Visibility</th>
                   <th className="px-4 py-3">Source</th>
                   <th className="px-4 py-3">Captured</th>
                   <th className="px-4 py-3 text-right">Resources</th>
@@ -169,12 +205,48 @@ function SnapshotsPage() {
                       ) : (
                         <div>
                           <div>{s.name}</div>
-                          {s.notes ? (
+                          {!s.isOwner ? (
+                            <div className="text-[11px] font-normal text-slate-500">
+                              Owner: {s.ownerName}
+                            </div>
+                          ) : s.notes ? (
                             <div className="max-w-xs truncate text-xs font-normal text-slate-400">
                               {s.notes}
                             </div>
                           ) : null}
                         </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      {s.isOwner && teams.length > 0 ? (
+                        <select
+                          value={s.teamId ?? ''}
+                          disabled={shareMutation.isPending}
+                          onChange={(e) =>
+                            shareMutation.mutate({
+                              snapshotId: s.id,
+                              teamId: e.target.value || null,
+                            })
+                          }
+                          className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+                        >
+                          <option value="">Private</option>
+                          {teams.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              Team: {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : s.teamId ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
+                          <Users className="h-3 w-3" />
+                          {s.teamName}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                          <Lock className="h-3 w-3" />
+                          Private
+                        </span>
                       )}
                     </td>
                     <td className="px-4 py-3.5">
@@ -220,33 +292,37 @@ function SnapshotsPage() {
                             className={`h-4 w-4 ${repricingId === s.id ? 'animate-spin' : ''}`}
                           />
                         </button>
-                        <button
-                          type="button"
-                          title="Rename"
-                          onClick={() => {
-                            setEditingId(s.id)
-                            setEditName(s.name)
-                          }}
-                          className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Delete Snapshot"
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `Delete snapshot "${s.name}"? This cannot be undone.`
-                              )
-                            ) {
-                              deleteMutation.mutate(s.id)
-                            }
-                          }}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {s.isOwner ? (
+                          <>
+                            <button
+                              type="button"
+                              title="Rename"
+                              onClick={() => {
+                                setEditingId(s.id)
+                                setEditName(s.name)
+                              }}
+                              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete Snapshot"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Delete snapshot "${s.name}"? This cannot be undone.`
+                                  )
+                                ) {
+                                  deleteMutation.mutate(s.id)
+                                }
+                              }}
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </>
+                        ) : null}
                       </div>
                     </td>
                   </tr>

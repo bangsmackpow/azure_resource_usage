@@ -5,17 +5,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Database,
   KeyRound,
   Loader2,
+  Lock,
   Palette,
   Save,
-  Trash2,
+  UserCircle2,
   Wifi,
 } from 'lucide-react'
 import { SUPPORTED_CURRENCIES } from '@/lib/types'
 import {
-  clearPriceCacheFn,
   getSettingsFn,
   testAzureConnectionFn,
   updateSettingsFn,
@@ -25,9 +24,10 @@ export const Route = createFileRoute('/settings')({
   component: SettingsPage,
 })
 
-const SPN_CLI_CMD = `az ad sp create-for-rbac --name "azure-cost-reporter-readonly" --role Reader --scopes /subscriptions/<SUBSCRIPTION_ID>`
+const SPN_CLI_CMD = `az ad sp create-for-rbac --name "pocketcloud-readonly" --role Reader --scopes /subscriptions/<SUBSCRIPTION_ID>`
 
 function SettingsPage() {
+  const { session } = Route.useRouteContext()
   const queryClient = useQueryClient()
   const settingsQuery = useQuery({
     queryKey: ['settings'],
@@ -70,8 +70,8 @@ function SettingsPage() {
     mutationFn: () =>
       updateSettingsFn({
         data: {
-          customerName: customerName.trim() || 'Customer Organization',
-          preparedBy: preparedBy.trim() || 'Cloud Advisory Practice',
+          customerName: customerName.trim(),
+          preparedBy: preparedBy.trim(),
           currencyCode: currencyCode as (typeof SUPPORTED_CURRENCIES)[number],
           hoursPerMonth: Number(hoursPerMonth) || 730,
           logoDataUrl,
@@ -88,7 +88,7 @@ function SettingsPage() {
       }),
     onSuccess: async () => {
       setClientSecret('')
-      setSaveBanner('Settings saved successfully.')
+      setSaveBanner('Your private settings & branding were saved.')
       await queryClient.invalidateQueries({ queryKey: ['settings'] })
       setTimeout(() => setSaveBanner(null), 3500)
     },
@@ -116,11 +116,6 @@ function SettingsPage() {
     },
   })
 
-  const clearCacheMutation = useMutation({
-    mutationFn: () => clearPriceCacheFn(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['settings'] }),
-  })
-
   const handleLogoUpload = async (file: File | undefined) => {
     if (!file) return
     if (file.size > 200 * 1024) {
@@ -146,17 +141,16 @@ function SettingsPage() {
   }
 
   const s = settingsQuery.data?.settings
-  const cacheStats = settingsQuery.data?.cacheStats
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Settings &amp; Report Branding
+          Settings &amp; Personal Branding
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Configure executive PDF/Excel branding, default billing assumptions,
-          and your read-only Azure Service Principal.
+          Configure your billing defaults, optional personal report branding,
+          and your strictly private Azure Service Principal.
         </p>
       </div>
 
@@ -167,6 +161,22 @@ function SettingsPage() {
         </div>
       ) : null}
 
+      {/* Account Summary */}
+      <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-6 py-4 shadow-xs">
+        <div className="flex items-center gap-3">
+          <UserCircle2 className="h-8 w-8 text-sky-600" />
+          <div>
+            <div className="text-sm font-semibold text-slate-900">
+              {session.user?.name}
+            </div>
+            <div className="text-xs text-slate-500">{session.user?.email}</div>
+          </div>
+        </div>
+        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
+          Personal Workspace
+        </span>
+      </div>
+
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -174,35 +184,44 @@ function SettingsPage() {
         }}
         className="space-y-6"
       >
-        {/* Branding & Defaults */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+        {/* Personal Report Branding & Defaults */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <Palette className="h-5 w-5 text-sky-600" />
-            <h2 className="text-base font-semibold text-slate-900">
-              Customer Branding &amp; Report Defaults
-            </h2>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Personal Report Branding &amp; Defaults
+              </h2>
+              <p className="text-xs text-slate-500">
+                Reports default to generic PocketCloud branding; switch to
+                &ldquo;My Branding&rdquo; or &ldquo;Team Branding&rdquo; on export
+                when delivering client-branded reports.
+              </p>
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-medium text-slate-700">
-                Customer Organization Name
+                Customer / Organization Label (Optional)
               </label>
               <input
                 type="text"
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="e.g. Contoso Ltd."
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700">
-                Prepared By (Your Practice / Consultancy)
+                Prepared By (Optional)
               </label>
               <input
                 type="text"
                 value={preparedBy}
                 onChange={(e) => setPreparedBy(e.target.value)}
+                placeholder="e.g. Your Name or Consultancy"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -239,7 +258,7 @@ function SettingsPage() {
 
           <div>
             <label className="block text-xs font-medium text-slate-700">
-              Optional PDF Cover Logo (PNG / JPG, max 200 KB)
+              Personal PDF Cover Logo (PNG / JPG, max 200 KB)
             </label>
             <div className="mt-1.5 flex items-center gap-4">
               <input
@@ -268,13 +287,13 @@ function SettingsPage() {
           </div>
         </div>
 
-        {/* Azure Service Principal */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        {/* Private Azure Service Principal */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
               <KeyRound className="h-5 w-5 text-sky-600" />
               <h2 className="text-base font-semibold text-slate-900">
-                Azure Read-Only Service Principal
+                Private Azure Read-Only Service Principal
               </h2>
             </div>
             {s?.hasClientSecret ? (
@@ -282,6 +301,14 @@ function SettingsPage() {
                 Secret encrypted in D1
               </span>
             ) : null}
+          </div>
+
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
+            <span>
+              Strictly private to your account. Encrypted with AES-256-GCM at
+              rest and never shared with any team or teammate.
+            </span>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -318,7 +345,9 @@ function SettingsPage() {
                 type="password"
                 value={clientSecret}
                 onChange={(e) => setClientSecret(e.target.value)}
-                placeholder={s?.hasClientSecret ? '••••••••••••••••' : 'Enter secret'}
+                placeholder={
+                  s?.hasClientSecret ? '••••••••••••••••' : 'Enter secret'
+                }
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
               />
             </div>
@@ -415,33 +444,6 @@ function SettingsPage() {
           </button>
         </div>
       </form>
-
-      {/* Price Cache Card */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xs sm:flex-row sm:items-center">
-        <div className="flex items-start gap-3">
-          <Database className="mt-0.5 h-5 w-5 text-slate-500" />
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Azure Retail Prices D1 Cache
-            </h3>
-            <p className="text-xs text-slate-500">
-              {cacheStats?.count ?? 0} cached meter queries (24h TTL)
-              {cacheStats?.latestFetchedAt
-                ? ` • Latest: ${new Date(cacheStats.latestFetchedAt).toLocaleString('en-US')}`
-                : ''}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => clearCacheMutation.mutate()}
-          disabled={clearCacheMutation.isPending}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-          Clear Price Cache
-        </button>
-      </div>
     </div>
   )
 }

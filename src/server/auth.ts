@@ -1,107 +1,183 @@
 import { env } from 'cloudflare:workers'
-import {
-  deleteCookie,
-  getCookie,
-  getRequestHeader,
-  setCookie,
-} from '@tanstack/react-start/server'
-import {
-  constantTimeStringCompare,
-  decryptSecret,
-  encryptSecret,
-  signSessionToken,
-  verifySessionToken,
-} from '@/server/crypto'
+import { getRequest, getRequestHeaders } from '@tanstack/react-start/server'
+import { betterAuth } from 'better-auth'
+import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { tanstackStartCookies } from 'better-auth/tanstack-start'
+import { getDb } from '@/server/db/client'
+import * as schema from '@/server/db/schema'
+import { sendPasswordResetEmail } from '@/server/email'
 
-export {
-  constantTimeStringCompare,
-  decryptSecret,
-  encryptSecret,
-  signSessionToken,
-  verifySessionToken,
+export interface AuthUser {
+  id: string
+  name: string
+  email: string
+  image: string | null
 }
-
-export const SESSION_COOKIE_NAME = 'aue_session'
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
 
 export interface SessionInfo {
   authenticated: boolean
-  authMode: 'cloudflare_access' | 'password' | 'open_dev'
-  userEmail: string | null
-  passwordConfigured: boolean
+  user: AuthUser | null
+  oauthProviders: {
+    google: boolean
+    microsoft: boolean
+  }
 }
 
-export function getSessionSecret(): string {
+export function getEncryptionKey(): string {
   return (
-    env.SESSION_SECRET ||
-    env.APP_PASSWORD ||
-    'azure-usage-estimate-fallback-session-secret'
+    env.DATA_ENCRYPTION_KEY?.trim() ||
+    env.BETTER_AUTH_SECRET?.trim() ||
+    'pocketcloud-dev-encryption-key-change-me'
   )
+}
+
+export function getConfiguredOAuthProviders(): {
+  google: boolean
+  microsoft: boolean
+} {
+  return {
+    google: Boolean(
+      env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim()
+    ),
+    microsoft: Boolean(
+      env.MICROSOFT_CLIENT_ID?.trim() && env.MICROSOFT_CLIENT_SECRET?.trim()
+    ),
+  }
+}
+
+export function resolveAppBaseUrl(request?: Request): string {
+  if (request) {
+    try {
+      const origin = new URL(request.url).origin
+      if (
+        origin.startsWith('http://localhost:') ||
+        origin.startsWith('http://127.0.0.1:')
+      ) {
+        return origin
+      }
+      return env.BETTER_AUTH_URL?.trim() || origin
+    } catch {
+      // fall through
+    }
+  }
+  return env.BETTER_AUTH_URL?.trim() || 'https://pocketcloud.builtbyvets.app'
+}
+
+export function createAuth(request?: Request) {
+  const baseURL = resolveAppBaseUrl(request)
+  const trustedOrigins = Array.from(
+    new Set([
+      baseURL,
+      'https://pocketcloud.builtbyvets.app',
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+      'http://localhost:3000',
+    ])
+  )
+
+  const providers = getConfiguredOAuthProviders()
+  const socialProviders: {
+    google?: { clientId: string; clientSecret: string }
+    microsoft?: {
+      clientId: string
+      clientSecret: string
+      tenantId: string
+      prompt: 'select_account'
+    }
+  } = {}
+
+  if (providers.google) {
+    socialProviders.google = {
+      clientId: env.GOOGLE_CLIENT_ID!.trim(),
+      clientSecret: env.GOOGLE_CLIENT_SECRET!.trim(),
+    }
+  }
+
+  if (providers.microsoft) {
+    socialProviders.microsoft = {
+      clientId: env.MICROSOFT_CLIENT_ID!.trim(),
+      clientSecret: env.MICROSOFT_CLIENT_SECRET!.trim(),
+      tenantId: env.MICROSOFT_TENANT_ID?.trim() || 'common',
+      prompt: 'select_account',
+    }
+  }
+
+  return betterAuth({
+    appName: env.APP_NAME?.trim() || 'PocketCloud',
+    database: drizzleAdapter(getDb(), {
+      provider: 'sqlite',
+      schema,
+    }),
+    secret:
+      env.BETTER_AUTH_SECRET?.trim() ||
+      'pocketcloud-dev-better-auth-secret-32chars',
+    baseURL,
+    trustedOrigins,
+    emailAndPassword: {
+      enabled: true,
+      requireEmailVerification: false,
+      sendResetPassword: async ({ user, url }) => {
+        await sendPasswordResetEmail({
+          to: user.email,
+          userName: user.name,
+          resetUrl: url,
+        })
+      },
+    },
+    socialProviders,
+    account: {
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ['google', 'microsoft'],
+      },
+    },
+    advanced: {
+      ipAddress: {
+        ipAddressHeaders: ['cf-connecting-ip'],
+      },
+    },
+    plugins: [tanstackStartCookies()],
+  })
 }
 
 export async function getCurrentSession(): Promise<SessionInfo> {
-  const cfEmail = getRequestHeader('cf-access-authenticated-user-email')
-  if (cfEmail && cfEmail.trim().length > 0) {
-    return {
-      authenticated: true,
-      authMode: 'cloudflare_access',
-      userEmail: cfEmail.trim(),
-      passwordConfigured: Boolean(env.APP_PASSWORD),
-    }
+  const oauthProviders = getConfiguredOAuthProviders()
+  let req: Request | undefined
+  try {
+    req = getRequest()
+  } catch {
+    req = undefined
   }
 
-  const appPassword = env.APP_PASSWORD
-  if (!appPassword) {
-    return {
-      authenticated: true,
-      authMode: 'open_dev',
-      userEmail: null,
-      passwordConfigured: false,
-    }
-  }
-
-  const cookieVal = getCookie(SESSION_COOKIE_NAME)
-  const verified = await verifySessionToken(cookieVal, getSessionSecret())
-  return {
-    authenticated: Boolean(verified),
-    authMode: 'password',
-    userEmail: verified?.sub ?? null,
-    passwordConfigured: true,
-  }
-}
-
-export async function requireAuth(): Promise<SessionInfo> {
-  const session = await getCurrentSession()
-  if (!session.authenticated) {
-    throw new Error('UNAUTHORIZED: Please sign in to access this workspace.')
-  }
-  return session
-}
-
-export async function loginWithPassword(password: string): Promise<boolean> {
-  const expected = env.APP_PASSWORD
-  if (!expected) {
-    return true
-  }
-  const matches = await constantTimeStringCompare(password, expected)
-  if (!matches) return false
-
-  const token = await signSessionToken(
-    { sub: 'admin', exp: Date.now() + SESSION_TTL_MS },
-    getSessionSecret()
-  )
-
-  const proto = getRequestHeader('x-forwarded-proto')
-  setCookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: proto === 'https',
-    sameSite: 'lax',
-    path: '/',
-    maxAge: Math.floor(SESSION_TTL_MS / 1000),
+  const auth = createAuth(req)
+  const result = await auth.api.getSession({
+    headers: getRequestHeaders(),
   })
-  return true
+
+  if (!result?.user) {
+    return {
+      authenticated: false,
+      user: null,
+      oauthProviders,
+    }
+  }
+
+  return {
+    authenticated: true,
+    user: {
+      id: result.user.id,
+      name: result.user.name,
+      email: result.user.email,
+      image: result.user.image ?? null,
+    },
+    oauthProviders,
+  }
 }
 
-export function logoutSession(): void {
-  deleteCookie(SESSION_COOKIE_NAME, { path: '/' })
+export async function requireAuth(): Promise<{ user: AuthUser }> {
+  const session = await getCurrentSession()
+  if (!session.authenticated || !session.user) {
+    throw new Error('UNAUTHORIZED: Please sign in to access PocketCloud.')
+  }
+  return { user: session.user }
 }

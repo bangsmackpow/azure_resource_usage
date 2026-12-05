@@ -223,15 +223,22 @@ export function ResourceInspectDrawer({
                 Adjust Usage or Override Monthly Price
               </h3>
               {resource.isOverridden ? (
-                <button
-                  type="button"
-                  onClick={handleClear}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Revert to Auto
-                </button>
+                <div className="flex items-center gap-2">
+                  {resource.overrideUpdatedByName ? (
+                    <span className="text-[11px] text-slate-500">
+                      Updated by {resource.overrideUpdatedByName}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    disabled={saving}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Revert to Auto
+                  </button>
+                </div>
               ) : null}
             </div>
 

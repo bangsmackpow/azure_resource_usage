@@ -23,6 +23,7 @@ import {
   enrichMonitorBatchFn,
   priceSnapshotBatchFn,
 } from '@/server/fns/snapshots'
+import { listTeamsFn } from '@/server/fns/teams'
 
 const searchSchema = z.object({
   tab: z.enum(['live', 'upload', 'sample']).optional(),
@@ -47,7 +48,13 @@ function ImportPage() {
     queryFn: () => getSettingsFn(),
   })
 
+  const teamsQuery = useQuery({
+    queryKey: ['teams'],
+    queryFn: () => listTeamsFn(),
+  })
+
   const settings = settingsQuery.data?.settings
+  const teams = teamsQuery.data?.teams ?? []
 
   const [tab, setTab] = useState<'live' | 'upload' | 'sample'>(
     initialTab || 'live'
@@ -55,6 +62,7 @@ function ImportPage() {
   const [snapshotName, setSnapshotName] = useState(
     `Azure Assessment ${new Date().toISOString().slice(0, 10)}`
   )
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('')
   const [currencyCode, setCurrencyCode] = useState<string>('')
   const [hoursPerMonth, setHoursPerMonth] = useState<string>('')
   const [subFilter, setSubFilter] = useState('')
@@ -132,6 +140,7 @@ function ImportPage() {
       const res = await createSnapshotFromAzureLiveFn({
         data: {
           name: snapshotName.trim() || 'Live Azure Capture',
+          teamId: selectedTeamId || null,
           subscriptionIds: subIds.length > 0 ? subIds : undefined,
           currencyCode: effectiveCurrency,
           hoursPerMonth: effectiveHours,
@@ -158,6 +167,7 @@ function ImportPage() {
       const res = await createSnapshotFromUploadFn({
         data: {
           name: snapshotName.trim() || uploadFilename || 'Uploaded Inventory',
+          teamId: selectedTeamId || null,
           filename: uploadFilename || 'inventory.json',
           content: uploadContent,
           currencyCode: effectiveCurrency,
@@ -180,6 +190,7 @@ function ImportPage() {
       const res = await createSnapshotFromSampleFn({
         data: {
           name: snapshotName.trim() || undefined,
+          teamId: selectedTeamId || null,
           currencyCode: effectiveCurrency,
           hoursPerMonth: effectiveHours,
         },
@@ -215,17 +226,17 @@ function ImportPage() {
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Capture Azure Deployment
+          Capture Cloud Deployment
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Sync directly from Azure Resource Graph, upload an offline JSON/CSV
-          export, or load a sample estate to preview reports immediately.
+          Sync directly using your private Azure Service Principal, upload an
+          offline JSON/CSV export, or load a sample estate.
         </p>
       </div>
 
       {/* Common Snapshot Parameters */}
-      <div className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:grid-cols-3">
-        <div className="sm:col-span-1">
+      <div className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:grid-cols-2 lg:grid-cols-4">
+        <div>
           <label className="block text-xs font-medium text-slate-700">
             Snapshot Name
           </label>
@@ -236,6 +247,24 @@ function ImportPage() {
             disabled={running}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
           />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-700">
+            Visibility
+          </label>
+          <select
+            value={selectedTeamId}
+            onChange={(e) => setSelectedTeamId(e.target.value)}
+            disabled={running}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
+          >
+            <option value="">Private (Only Me)</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                Share with {t.name}
+              </option>
+            ))}
+          </select>
         </div>
         <div>
           <label className="block text-xs font-medium text-slate-700">

@@ -1,4 +1,5 @@
 import type { RetailPriceItem } from '@/lib/types'
+import type { AppDb } from '@/server/db/client'
 import { getCachedPrices, setCachedPrices } from '@/server/db/queries'
 
 const RETAIL_PRICES_BASE =
@@ -58,7 +59,7 @@ async function fetchWithRetry(url: string, attempt = 0): Promise<Response> {
 }
 
 export async function queryRetailPrices(
-  db: D1Database,
+  db: AppDb,
   currencyCode: string,
   cacheKeySuffix: string,
   odataFilter: string,
@@ -104,7 +105,7 @@ export async function queryRetailPrices(
 }
 
 export function createD1RetailFetcher(
-  db: D1Database,
+  db: AppDb,
   currencyCode: string,
   forceRefresh = false
 ): RetailPriceFetcher {
